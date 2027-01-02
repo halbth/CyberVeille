@@ -3,9 +3,13 @@
 from __future__ import annotations
 
 import json
+import os
 import sqlite3
+import subprocess
+import sys
 import threading
 from datetime import timedelta
+from pathlib import Path
 
 import pytest
 
@@ -678,8 +682,8 @@ def test_migration_schema_v1_vers_v2(tmp_path):
 
     migrated = Database(path)
     try:
-        assert SCHEMA_VERSION == 3
-        assert migrated._one("PRAGMA user_version")[0] == 3
+        assert SCHEMA_VERSION == 5
+        assert migrated._one("PRAGMA user_version")[0] == 5
         tables = {r[0] for r in migrated._query("SELECT name FROM sqlite_master WHERE type='table'")}
         assert {"tags", "article_tags", "incident_tags"} <= tables
         assert {"vulnerabilities", "article_vulnerabilities", "incident_vulnerabilities"} <= tables
@@ -939,12 +943,12 @@ def test_schema_plus_recent_refuse_sans_modification(tmp_path):
 def test_version_applicative_et_base_neuve(tmp_path):
     from cyberveille import APP_VERSION
 
-    assert APP_VERSION == "1.0.2"
+    assert APP_VERSION == "1.1.0"
     fresh = Database(tmp_path / "neuve.db")
     try:
-        assert fresh._one("PRAGMA user_version")[0] == 3
+        assert fresh._one("PRAGMA user_version")[0] == 5
         assert fresh.get_setting("auto_enrich_cves") == "1"
-        assert "CyberVeille/1.0.2" in fresh.get_setting("user_agent")
+        assert "CyberVeille/1.1.0" in fresh.get_setting("user_agent")
     finally:
         fresh.close()
 
@@ -1011,6 +1015,7 @@ def test_vulnerabilites_extraction_liaisons_et_crud(populated):
     assert stats == {
         "total": 1, "enriched": 1, "pending": 0, "errors": 0,
         "not_found": 0, "high_or_critical": 1, "critical": 1, "exploit_known": 1,
+        "not_applicable": 0,
     }
     assert db.get_stats()["vulnerabilities_total"] == 1
 
@@ -1054,8 +1059,8 @@ def test_migration_v2_vers_v3_conserve_et_relie_les_cve(tmp_path):
 
     migrated = Database(path)
     try:
-        assert migrated._one("PRAGMA user_version")[0] == 3
-        assert migrated.get_setting("user_agent") == "CyberVeille/1.0.2 (outil local de veille cyber)"
+        assert migrated._one("PRAGMA user_version")[0] == 5
+        assert migrated.get_setting("user_agent") == "CyberVeille/1.1.0 (outil local de veille cyber)"
         cves = {r["cve"] for r in migrated.list_vulnerabilities()}
         assert cves == {"CVE-2026-21894", "CVE-2026-19876", "CVE-2026-10421"}
         fortinet = migrated.get_vulnerability("CVE-2026-21894")
@@ -1069,3 +1074,287 @@ def test_migration_v2_vers_v3_conserve_et_relie_les_cve(tmp_path):
         assert set(migrated.list_cves_to_enrich()) == cves
     finally:
         migrated.close()
+
+
+def test_migration_v3_vers_v4_cree_les_exports_ciso_et_met_a_jour_user_agent(tmp_path):
+    path = tmp_path / "v3.db"
+    seed_db = Database(path)
+    seed_demo_data(seed_db)
+    seed_db.set_settings({"user_agent": "CyberVeille/1.0.2 (outil local de veille cyber)"})
+    with seed_db._tx() as conn:
+        conn.execute("DROP TABLE ciso_exports")
+        conn.execute("PRAGMA user_version = 3")
+    seed_db.close()
+
+    migrated = Database(path)
+    try:
+        assert migrated._one("PRAGMA user_version")[0] == 5
+        assert migrated.get_setting("user_agent") == "CyberVeille/1.1.0 (outil local de veille cyber)"
+        assert len(migrated.list_incidents()) == 5
+        assert len(migrated.list_vulnerabilities()) == 3
+        assert migrated.get_ciso_export("incident", "1") is None
+    finally:
+        migrated.close()
+
+
+def test_migration_v4_vers_v5_ajoute_applicabilite_et_conserve_les_donnees(tmp_path):
+    path = tmp_path / "v4.db"
+    seed_db = Database(path)
+    seed_demo_data(seed_db)
+    with seed_db._tx() as conn:
+        conn.execute("DROP INDEX IF EXISTS idx_vulnerabilities_not_applicable")
+        for column in ("not_applicable", "not_applicable_reason", "component_present", "not_applicable_at"):
+            conn.execute(f"ALTER TABLE vulnerabilities DROP COLUMN {column}")
+        conn.execute("PRAGMA user_version = 4")
+    seed_db.close()
+
+    migrated = Database(path)
+    try:
+        assert migrated._one("PRAGMA user_version")[0] == 5
+        columns = {
+            str(row["name"]) for row in migrated._query("PRAGMA table_info(vulnerabilities)")
+        }
+        assert {"not_applicable", "not_applicable_reason", "component_present", "not_applicable_at"} <= columns
+        row = migrated.get_vulnerability("CVE-2026-21894")
+        assert row is not None
+        assert row["enrichment_status"] == "ok" and row["cvss_severity"] == "Critique"
+        assert row["not_applicable"] == 0
+        assert row["not_applicable_reason"] == ""
+        assert row["component_present"] == ""
+        assert row["not_applicable_at"] is None
+        migrated.set_vulnerability_not_applicable("CVE-2026-21894", "Version non déployée", "absent")
+        updated = migrated.get_vulnerability("CVE-2026-21894")
+        assert updated["not_applicable"] == 1 and updated["component_present"] == "absent"
+    finally:
+        migrated.close()
+
+
+def test_vulnerabilite_non_applicable_motif_et_presence_du_composant(populated):
+    db = populated["db"]
+    src = populated["a"]
+    db.upsert_articles(
+        src,
+        [make_item("Alerte CVE-2026-77777", "https://a.test/na", "Faille de test")],
+    )
+    cve = "CVE-2026-77777"
+    row = db.get_vulnerability(cve)
+    assert row["not_applicable"] == 0
+    assert row["not_applicable_reason"] == ""
+    assert row["component_present"] == "" and row["not_applicable_at"] is None
+
+    db.set_vulnerability_not_applicable(cve, "  Version non déployée  ", "absent")
+    row = db.get_vulnerability(cve)
+    assert row["not_applicable"] == 1
+    assert row["not_applicable_reason"] == "Version non déployée"
+    assert row["component_present"] == "absent"
+    assert row["not_applicable_at"]
+    assert [r["cve"] for r in db.list_vulnerabilities(applicability="not_applicable")] == [cve]
+    assert [r["cve"] for r in db.list_vulnerabilities(applicability="applicable")] == ["CVE-2026-11111"]
+    assert [r["cve"] for r in db.list_vulnerabilities(search="déployée")] == [cve]
+    assert db.get_vulnerability_stats()["not_applicable"] == 1
+    assert db.get_stats()["vulnerabilities_total"] == 2
+
+    # Modification du motif et de la présence du composant
+    db.set_vulnerability_not_applicable(cve, "Composant présent mais service non exposé", "present")
+    row = db.get_vulnerability(cve)
+    assert row["component_present"] == "present"
+    assert row["not_applicable_reason"] == "Composant présent mais service non exposé"
+    # Motif facultatif : présence seule
+    db.set_vulnerability_not_applicable(cve, "", "unknown")
+    row = db.get_vulnerability(cve)
+    assert row["component_present"] == "unknown" and row["not_applicable_reason"] == ""
+
+    with pytest.raises(ValueError):
+        db.set_vulnerability_not_applicable(cve, "x", "peut-etre")
+    with pytest.raises(ValueError):
+        db.set_vulnerability_not_applicable("CVE-2026-00000", "x", "absent")
+    with pytest.raises(ValueError):
+        db.set_vulnerability_not_applicable("pas-une-cve", "x", "absent")
+    with pytest.raises(ValueError):
+        db.clear_vulnerability_not_applicable("CVE-2026-00000")
+
+    db.clear_vulnerability_not_applicable(cve)
+    row = db.get_vulnerability(cve)
+    assert row["not_applicable"] == 0
+    assert row["not_applicable_reason"] == ""
+    assert row["component_present"] == ""
+    assert row["not_applicable_at"] is None
+    assert {r["cve"] for r in db.list_vulnerabilities(applicability="applicable")} == {
+        cve, "CVE-2026-11111"
+    }
+    assert db.list_vulnerabilities(applicability="not_applicable") == []
+    assert db.get_vulnerability_stats()["not_applicable"] == 0
+
+
+def test_exports_ciso_assistant_crud_et_nettoyage(tmp_path):
+    db = Database(tmp_path / "ciso.db")
+    try:
+        seed_demo_data(db)
+        db.save_ciso_export("incident", "1", "uuid-inc-1", "https://ciso.example/incidents/uuid-inc-1")
+        db.save_ciso_export("vulnerability", "cve-2026-21894", "uuid-vuln-1")
+        inc = db.get_ciso_export("incident", 1)
+        assert inc is not None and inc["remote_id"] == "uuid-inc-1"
+        vuln = db.get_ciso_export("vulnerability", "CVE-2026-21894")
+        assert vuln is not None and vuln["remote_id"] == "uuid-vuln-1"
+        assert set(db.list_ciso_exports("vulnerability")) == {"CVE-2026-21894"}
+
+        # Mise à jour de l'export existant (upsert)
+        db.save_ciso_export("incident", "1", "uuid-inc-2", "")
+        assert db.get_ciso_export("incident", "1")["remote_id"] == "uuid-inc-2"
+
+        # Suppression de l'incident -> suppression de l'export associé
+        assert db.delete_incident(1) is True
+        assert db.get_ciso_export("incident", "1") is None
+
+        # Suppression d'une CVE orpheline -> suppression de l'export associé
+        with db._tx() as conn:
+            conn.execute("DELETE FROM article_vulnerabilities")
+            conn.execute("DELETE FROM incident_vulnerabilities")
+            from cyberveille.database import _prune_orphan_vulnerabilities
+            _prune_orphan_vulnerabilities(conn)
+        assert db.get_vulnerability("CVE-2026-21894") is None
+        assert db.get_ciso_export("vulnerability", "CVE-2026-21894") is None
+
+        with pytest.raises(ValueError):
+            db.save_ciso_export("autre", "1", "x")
+        with pytest.raises(ValueError):
+            db.save_ciso_export("incident", "", "x")
+        with pytest.raises(ValueError):
+            db.save_ciso_export("incident", "1", "")
+    finally:
+        db.close()
+
+
+# ------------------------------------------------------------------ multi-instances
+def test_deux_instances_partagent_la_meme_base_et_data_version(tmp_path):
+    path = tmp_path / "partagee.db"
+    first = Database(path)
+    second = Database(path)
+    try:
+        v_first = first.data_version()
+        v_second = second.data_version()
+        assert v_first == v_second
+
+        incident_id = first.add_incident("Créé par A", "Résumé A", "Élevée", "Nouveau", "Intrusion")
+        # B voit immédiatement l'écriture de A et son jeton data_version change.
+        row = second.get_incident(incident_id)
+        assert row is not None and row["title"] == "Créé par A"
+        assert second.data_version() != v_second
+
+        # B modifie à son tour : A voit la modification.
+        second.update_incident(incident_id, "Modifié par B", "Résumé B", "Critique", "En cours", "Intrusion")
+        row = first.get_incident(incident_id)
+        assert row["title"] == "Modifié par B" and row["status"] == "En cours"
+        assert first.data_version() != v_first
+
+        # Paramètres et tags partagés dans les deux sens.
+        first.set_settings({"auto_collect": "0"})
+        assert second.get_setting("auto_collect") == "0"
+        tag_id = second.add_tag("Partagé", "#F87171")
+        assert any(int(t["id"]) == tag_id for t in first.list_tags())
+    finally:
+        second.close()
+        first.close()
+
+
+def test_ouverture_simultanee_base_neuve_et_migration_concurrente(tmp_path):
+    # Deux threads ouvrent en même temps une base neuve : une seule création, pas d'erreur.
+    fresh = tmp_path / "neuve-partagee.db"
+    results: list[Database] = []
+    errors: list[BaseException] = []
+    barrier = threading.Barrier(2)
+
+    def opener():
+        try:
+            barrier.wait(timeout=5)
+            results.append(Database(fresh))
+        except BaseException as exc:  # pragma: no cover
+            errors.append(exc)
+
+    threads = [threading.Thread(target=opener) for _ in range(2)]
+    for t in threads:
+        t.start()
+    for t in threads:
+        t.join()
+    assert not errors and len(results) == 2
+    try:
+        for database in results:
+            assert database._one("PRAGMA user_version")[0] == 5
+            assert "sources" in {
+                str(r["name"]) for r in database._query("SELECT name FROM sqlite_master WHERE type='table'")
+            }
+    finally:
+        for database in results:
+            database.close()
+
+    # Migration v3 -> v4 : deux processus ouvrent la même base ancienne simultanément.
+    legacy = tmp_path / "legacy.db"
+    seed = Database(legacy)
+    seed_demo_data(seed)
+    with seed._tx() as conn:
+        conn.execute("DROP TABLE ciso_exports")
+        conn.execute("PRAGMA user_version = 3")
+    seed.close()
+
+    root = Path(__file__).resolve().parent.parent
+    env = {**os.environ, "PYTHONPATH": str(root)}
+    script = (
+        "import sys\n"
+        "from cyberveille.database import Database\n"
+        "db = Database(sys.argv[1])\n"
+        "print(db._one('PRAGMA user_version')[0], len(db.list_incidents()), db.get_setting('user_agent'))\n"
+        "db.close()\n"
+    )
+    procs = [subprocess.Popen(
+        [sys.executable, "-c", script, str(legacy)],
+        env=env, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True,
+    ) for _ in range(2)]
+    outputs = []
+    for proc in procs:
+        out, err = proc.communicate(timeout=30)
+        assert proc.returncode == 0, err
+        outputs.append(out.strip())
+    assert all(out.startswith("5 5 CyberVeille/1.1.0") for out in outputs), outputs
+    check = Database(legacy)
+    try:
+        assert len(check.list_incidents()) == 5
+        assert len(check.list_vulnerabilities()) == 3
+    finally:
+        check.close()
+
+
+def test_ecritures_concurrentes_depuis_deux_processus(tmp_path):
+    path = tmp_path / "processus.db"
+    init = Database(path)
+    init.close()
+    root = Path(__file__).resolve().parent.parent
+    env = {**os.environ, "PYTHONPATH": str(root)}
+    script = (
+        "import sys\n"
+        "from cyberveille.database import Database\n"
+        "db = Database(sys.argv[1])\n"
+        "name = sys.argv[2]\n"
+        "for i in range(15):\n"
+        "    db.add_incident(f'{name} {i}', 'test', 'Moyenne', 'Nouveau', 'Test')\n"
+        "    db.set_settings({f'proc_{name}': str(i)})\n"
+        "    db.list_incidents(limit=50)\n"
+        "    db.get_stats()\n"
+        "db.close()\n"
+    )
+    procs = [subprocess.Popen(
+        [sys.executable, "-c", script, str(path), name],
+        env=env, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True,
+    ) for name in ("A", "B")]
+    for proc in procs:
+        out, err = proc.communicate(timeout=60)
+        assert proc.returncode == 0, err
+    check = Database(path)
+    try:
+        incidents = check.list_incidents(limit=100)
+        assert len(incidents) == 30
+        titles = {str(row["title"]) for row in incidents}
+        assert "A 0" in titles and "B 14" in titles
+        assert check.get_setting("proc_A") == "14"
+        assert check.get_setting("proc_B") == "14"
+    finally:
+        check.close()

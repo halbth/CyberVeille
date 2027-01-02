@@ -22,6 +22,7 @@ from PySide6.QtWidgets import (
 )
 
 from ..database import Database
+from ..i18n import translate_data, tr
 from ..utils import relative_time, truncate
 from . import theme
 from .dialogs import SourceDialog
@@ -59,12 +60,12 @@ class SourcesPage(QWidget):
         root.setSpacing(14)
 
         self.header = PageHeader(
-            "Sources de veille",
-            "Flux RSS/Atom et pages web analysées par CyberVeille. Testez vos sélecteurs avant de lancer la collecte.",
+            tr("Sources de veille"),
+            tr("Flux RSS/Atom et pages web analysées par CyberVeille. Testez vos sélecteurs avant de lancer la collecte."),
         )
-        self.collect_all_btn = secondary_button("Tout collecter", "refresh")
+        self.collect_all_btn = secondary_button(tr("Tout collecter"), "refresh")
         self.collect_all_btn.clicked.connect(self.collect_all_requested)
-        self.add_btn = primary_button("Ajouter une source", "plus")
+        self.add_btn = primary_button(tr("Ajouter une source"), "plus")
         self.add_btn.clicked.connect(self.add_source)
         self.header.add_action(self.collect_all_btn)
         self.header.add_action(self.add_btn)
@@ -72,13 +73,13 @@ class SourcesPage(QWidget):
 
         filters = QHBoxLayout()
         filters.setSpacing(8)
-        self.search = SearchInput("Rechercher une source, une URL, une catégorie…")
+        self.search = SearchInput(tr("Rechercher une source, une URL, une catégorie…"))
         self.search.textChanged.connect(lambda _: self._debounce.start())
         filters.addWidget(self.search, 1)
         self.mode_combo = QComboBox()
-        self.mode_combo.addItem("Tous les types", None)
-        self.mode_combo.addItem("Flux RSS / Atom", "rss")
-        self.mode_combo.addItem("Page web (HTML)", "html")
+        self.mode_combo.addItem(tr("Tous les types"), None)
+        self.mode_combo.addItem(tr("Flux RSS / Atom"), "rss")
+        self.mode_combo.addItem(tr("Page web (HTML)"), "html")
         self.mode_combo.setMinimumWidth(180)
         self.mode_combo.currentIndexChanged.connect(self._load_sources)
         filters.addWidget(self.mode_combo)
@@ -96,7 +97,7 @@ class SourcesPage(QWidget):
         card_layout.addWidget(self.stack)
 
         self.table = QTableWidget(0, 6)
-        self.table.setHorizontalHeaderLabels(["Source", "Type", "État", "Dernière collecte", "Intervalle", "Actions"])
+        self.table.setHorizontalHeaderLabels([tr("Source"), tr("Type"), tr("État"), tr("Dernière collecte"), tr("Intervalle"), tr("Actions")])
         self.table.verticalHeader().setVisible(False)
         self.table.verticalHeader().setDefaultSectionSize(68)
         self.table.horizontalHeader().setFixedHeight(40)
@@ -116,9 +117,9 @@ class SourcesPage(QWidget):
 
         self.empty = EmptyState(
             "rss",
-            "Aucune source de veille",
-            "Ajoutez un flux RSS/Atom ou une page web à analyser. Des modèles sont proposés pour les principaux flux de cybersécurité.",
-            "Ajouter une source",
+            tr("Aucune source de veille"),
+            tr("Ajoutez un flux RSS/Atom ou une page web à analyser. Des modèles sont proposés pour les principaux flux de cybersécurité."),
+            tr("Ajouter une source"),
         )
         if self.empty.button is not None:
             self.empty.button.clicked.connect(self.add_source)
@@ -133,7 +134,7 @@ class SourcesPage(QWidget):
     def set_collecting(self, collecting: bool) -> None:
         self._collecting = collecting
         self.collect_all_btn.setEnabled(not collecting)
-        self.collect_all_btn.setText("Collecte en cours…" if collecting else "Tout collecter")
+        self.collect_all_btn.setText(tr("Collecte en cours…") if collecting else tr("Tout collecter"))
         self._load_sources()
 
     def _load_sources(self) -> None:
@@ -154,11 +155,11 @@ class SourcesPage(QWidget):
 
         active = sum(1 for r in all_sources if r["enabled"])
         errors = sum(1 for r in all_sources if r["enabled"] and r["last_status"] == "error")
-        filter_parts = [f"{len(all_sources)} source(s)", f"{active} active(s)"]
+        filter_parts = [tr("{n} source(s)", n=len(all_sources)), tr("{n} active(s)", n=active)]
         if errors:
-            filter_parts.append(f"{errors} en erreur")
+            filter_parts.append(tr("{n} en erreur", n=errors))
         if query or mode_filter:
-            filter_parts.append(f"{len(rows)} affichée(s)")
+            filter_parts.append(tr("{n} affichée(s)", n=len(rows)))
         self.count_label.setText(" · ".join(filter_parts))
 
         self.table.setRowCount(0)
@@ -176,7 +177,14 @@ class SourcesPage(QWidget):
                 self.table.setItem(row_idx, col, filler)
 
             name_cell = TitleCell(str(row["name"]), truncate(str(row["url"]), 72))
-            name_cell.setToolTip(f"{row['name']}\n{row['url']}" + (f"\nCatégorie : {row['category']}" if row["category"] else ""))
+            name_cell.setToolTip(
+                f"{row['name']}\n{row['url']}"
+                + (
+                    tr("\nCatégorie : {category}", category=translate_data(str(row["category"])))
+                    if row["category"]
+                    else ""
+                )
+            )
             self.table.setCellWidget(row_idx, 0, name_cell)
 
             mode = str(row["mode"])
@@ -185,50 +193,54 @@ class SourcesPage(QWidget):
             )
 
             if not row["enabled"]:
-                state_pill = PillCell("En pause", theme.pill_style("En pause"))
+                state_pill = PillCell(tr("En pause"), theme.pill_style("En pause"))
             elif row["last_status"] == "error":
-                state_pill = PillCell("Erreur", theme.pill_style("Erreur"))
+                state_pill = PillCell(tr("Erreur"), theme.pill_style("Erreur"))
             else:
-                state_pill = PillCell("Actif" if row["last_status"] == "ok" else "Prête", theme.pill_style("Actif"))
-            state_pill.setToolTip(str(row["last_message"] or ("Source désactivée" if not row["enabled"] else "Aucune collecte effectuée")))
+                state_pill = PillCell(tr("Actif") if row["last_status"] == "ok" else tr("Prête"), theme.pill_style("Actif"))
+            state_pill.setToolTip(tr(str(row["last_message"] or ("Source désactivée" if not row["enabled"] else "Aucune collecte effectuée"))))
             self.table.setCellWidget(row_idx, 2, state_pill)
 
             if row["last_run_at"]:
                 when_label = relative_time(row["last_run_at"])
                 if row["last_status"] == "error":
-                    subtitle = truncate(str(row["last_message"] or "Échec de la collecte"), 56)
+                    subtitle = truncate(tr(str(row["last_message"] or "Échec de la collecte")), 56)
                 elif row["last_status"] == "ok":
-                    subtitle = truncate(str(row["last_message"] or "Collecte réussie"), 56)
+                    subtitle = truncate(tr(str(row["last_message"] or "Collecte réussie")), 56)
                 else:
-                    subtitle = "Aucune collecte"
+                    subtitle = tr("Aucune collecte")
             else:
-                when_label = "Jamais"
-                subtitle = "En attente de collecte"
+                when_label = tr("Jamais")
+                subtitle = tr("En attente de collecte")
             collection_cell = TitleCell(when_label, subtitle)
             collection_cell.setToolTip(
-                f"Dernière collecte : {format_last_run(row['last_run_at'])}\n{row['last_message'] or 'Aucun détail'}"
+                tr(
+                    "Dernière collecte : {when}\n{detail}",
+                    when=format_last_run(row["last_run_at"]),
+                    detail=tr(str(row["last_message"] or "Aucun détail")),
+                )
             )
             if row["last_status"] == "error":
                 collection_cell.subtitle_label.setStyleSheet(f"color: {theme.DANGER}; font-size: 12px; background: transparent;")
             self.table.setCellWidget(row_idx, 3, collection_cell)
 
-            interval_cell = TitleCell(f"{int(row['poll_interval'])} min", "entre collectes")
+            interval_cell = TitleCell(tr("{n} min", n=int(row["poll_interval"])), tr("entre collectes"))
             self.table.setCellWidget(row_idx, 4, interval_cell)
 
             actions = QWidget()
             actions_layout = QHBoxLayout(actions)
             actions_layout.setContentsMargins(4, 0, 4, 0)
             actions_layout.setSpacing(2)
-            collect_btn = icon_button("play", "Collecter cette source maintenant", theme.ACCENT)
+            collect_btn = icon_button("play", tr("Collecter cette source maintenant"), theme.ACCENT)
             collect_btn.setEnabled(not self._collecting and bool(row["enabled"]))
             if not row["enabled"]:
-                collect_btn.setToolTip("Source en pause : activez-la pour collecter.")
+                collect_btn.setToolTip(tr("Source en pause : activez-la pour collecter."))
             collect_btn.clicked.connect(lambda _=False, i=sid: self.collect_source_requested.emit(i))
             actions_layout.addWidget(collect_btn)
-            edit_btn = icon_button("edit", "Modifier la source", theme.MUTED)
+            edit_btn = icon_button("edit", tr("Modifier la source"), theme.MUTED)
             edit_btn.clicked.connect(lambda _=False, i=sid: self.edit_source(i))
             actions_layout.addWidget(edit_btn)
-            delete_btn = icon_button("trash", "Supprimer la source", theme.DANGER, "dangerGhost")
+            delete_btn = icon_button("trash", tr("Supprimer la source"), theme.DANGER, "dangerGhost")
             delete_btn.clicked.connect(lambda _=False, i=sid: self.delete_source(i))
             actions_layout.addWidget(delete_btn)
             actions_layout.addStretch(1)
@@ -238,14 +250,14 @@ class SourcesPage(QWidget):
             self.stack.setCurrentWidget(self.table)
         else:
             if query or mode_filter:
-                self.empty.title_label.setText("Aucune source ne correspond aux filtres")
-                self.empty.text_label.setText("Modifiez la recherche ou le type de source pour afficher vos sources.")
+                self.empty.title_label.setText(tr("Aucune source ne correspond aux filtres"))
+                self.empty.text_label.setText(tr("Modifiez la recherche ou le type de source pour afficher vos sources."))
                 if self.empty.button is not None:
                     self.empty.button.hide()
             else:
-                self.empty.title_label.setText("Aucune source de veille")
+                self.empty.title_label.setText(tr("Aucune source de veille"))
                 self.empty.text_label.setText(
-                    "Ajoutez un flux RSS/Atom ou une page web à analyser. Des modèles sont proposés pour les principaux flux de cybersécurité."
+                    tr("Ajoutez un flux RSS/Atom ou une page web à analyser. Des modèles sont proposés pour les principaux flux de cybersécurité.")
                 )
                 if self.empty.button is not None:
                     self.empty.button.show()
@@ -260,15 +272,15 @@ class SourcesPage(QWidget):
         try:
             source_id = self.db.add_source(data)
         except Exception as exc:
-            QMessageBox.critical(self, "Erreur", f"Impossible d'ajouter la source :\n{exc}")
+            QMessageBox.critical(self, tr("Erreur"), tr("Impossible d'ajouter la source :\n{error}", error=exc))
             return
         self.refresh()
         self.data_changed.emit()
         if data.get("enabled"):
-            self.message.emit(f"Source « {data['name']} » ajoutée. Collecte en cours…")
+            self.message.emit(tr("Source « {name} » ajoutée. Collecte en cours…", name=data["name"]))
             self.new_source_collect_requested.emit(source_id)
         else:
-            self.message.emit(f"Source « {data['name']} » ajoutée (en pause).")
+            self.message.emit(tr("Source « {name} » ajoutée (en pause).", name=data["name"]))
 
     def edit_source(self, source_id: int) -> None:
         source = self.db.get_source(source_id)
@@ -281,11 +293,11 @@ class SourcesPage(QWidget):
         try:
             self.db.update_source(source_id, data)
         except Exception as exc:
-            QMessageBox.critical(self, "Erreur", f"Impossible de modifier la source :\n{exc}")
+            QMessageBox.critical(self, tr("Erreur"), tr("Impossible de modifier la source :\n{error}", error=exc))
             return
         self.refresh()
         self.data_changed.emit()
-        self.message.emit(f"Source « {data['name']} » mise à jour.")
+        self.message.emit(tr("Source « {name} » mise à jour.", name=data["name"]))
 
     def delete_source(self, source_id: int) -> None:
         source = self.db.get_source(source_id)
@@ -293,9 +305,12 @@ class SourcesPage(QWidget):
             return
         answer = QMessageBox.question(
             self,
-            "Supprimer la source",
-            f"Supprimer la source « {source['name']} » ?\n\n"
-            "Tous les articles collectés par cette source seront également supprimés et détachés des incidents.",
+            tr("Supprimer la source"),
+            tr(
+                "Supprimer la source « {name} » ?\n\n"
+                "Tous les articles collectés par cette source seront également supprimés et détachés des incidents.",
+                name=source["name"],
+            ),
             QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.Cancel,
             QMessageBox.StandardButton.Cancel,
         )
@@ -304,7 +319,7 @@ class SourcesPage(QWidget):
         self.db.delete_source(source_id)
         self.refresh()
         self.data_changed.emit()
-        self.message.emit(f"Source « {source['name']} » supprimée.")
+        self.message.emit(tr("Source « {name} » supprimée.", name=source["name"]))
 
     def _on_double_click(self, row: int, _column: int) -> None:
         item = self.table.item(row, 0)
@@ -315,4 +330,4 @@ class SourcesPage(QWidget):
 def format_last_run(value: str | None) -> str:
     from ..utils import format_datetime
 
-    return format_datetime(value) if value else "jamais"
+    return format_datetime(value) if value else tr("jamais")

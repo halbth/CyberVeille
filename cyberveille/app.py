@@ -15,6 +15,7 @@ from PySide6.QtWidgets import QApplication, QMessageBox
 
 from . import APP_NAME, APP_VERSION, ORG_NAME
 from .database import Database
+from .i18n import DEFAULT_LANGUAGE, set_language, tr
 from .paths import asset_path, data_dir, default_db_path, log_path
 from .qtcompat import ensure_xcb_cursor
 from .ui.main_window import MainWindow
@@ -46,15 +47,19 @@ def _install_excepthook() -> None:
         if issubclass(exc_type, KeyboardInterrupt):
             return
         text = "".join(traceback.format_exception(exc_type, exc_value, exc_tb))
-        logger.error("Exception non gérée :\n%s", text)
+        logger.error(tr("Exception non gérée :\n%s"), text)
         if QApplication.instance() is not None:
             try:
                 QMessageBox.critical(
                     None,
-                    "Erreur inattendue",
-                    "Une erreur inattendue s'est produite :\n\n"
-                    f"{exc_type.__name__} : {exc_value}\n\n"
-                    "Le détail technique a été écrit dans le journal de l'application.",
+                    tr("Erreur inattendue"),
+                    tr(
+                        "Une erreur inattendue s'est produite :\n\n"
+                        "{type} : {value}\n\n"
+                        "Le détail technique a été écrit dans le journal de l'application.",
+                        type=exc_type.__name__,
+                        value=exc_value,
+                    ),
                 )
             except Exception:
                 pass
@@ -75,13 +80,13 @@ def _set_windows_app_id() -> None:
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
         prog="cyberveille",
-        description="CyberVeille — outil desktop de veille cyber (RSS / HTML, corrélation multi-sources, SQLite).",
+        description=tr("CyberVeille — outil desktop de veille cyber (RSS / HTML, corrélation multi-sources, SQLite)."),
     )
     parser.add_argument(
         "--db",
-        metavar="CHEMIN",
+        metavar=tr("CHEMIN"),
         default=None,
-        help="Chemin du fichier SQLite à utiliser (par défaut : dossier de données utilisateur).",
+        help=tr("Chemin du fichier SQLite à utiliser (par défaut : dossier de données utilisateur)."),
     )
     parser.add_argument("--version", action="version", version=f"{APP_NAME} {APP_VERSION}")
     return parser
@@ -120,11 +125,15 @@ def main(argv: list[str] | None = None) -> int:
         logger.exception("Impossible d'ouvrir la base SQLite %s", db_path)
         QMessageBox.critical(
             None,
-            "Base de données inaccessible",
-            f"Impossible d'ouvrir la base SQLite :\n{db_path}\n\n{exc}",
+            tr("Base de données inaccessible"),
+            tr("Impossible d'ouvrir la base SQLite :\n{path}\n\n{error}", path=db_path, error=exc),
         )
         return 1
 
+    try:
+        set_language(db.get_setting("language", DEFAULT_LANGUAGE))
+    except Exception:
+        set_language(DEFAULT_LANGUAGE)
     logger.info("%s %s démarre — base : %s", APP_NAME, APP_VERSION, db_path)
     window = MainWindow(db)
     window.show()

@@ -6,6 +6,7 @@ import json
 import re
 import sqlite3
 import threading
+import time
 from collections import Counter
 from contextlib import contextmanager
 from datetime import datetime, timedelta, timezone
@@ -13,13 +14,21 @@ from pathlib import Path
 from typing import Any, Iterable, Iterator, Mapping, Sequence
 
 from .textutil import CVE_RE, extract_cves, join_limited, significant_tokens
+from .i18n import tr
 from .utils import parse_iso, to_iso_utc, utc_now, utc_now_iso
 
-SCHEMA_VERSION = 3
+SCHEMA_VERSION = 5
 
 SEVERITIES = ("Critique", "Élevée", "Moyenne", "Faible", "Information")
 INCIDENT_STATUSES = ("Nouveau", "En cours", "Clos")
 SOURCE_MODES = ("rss", "html")
+COMPONENT_PRESENCES = ("", "present", "absent", "unknown")
+COMPONENT_PRESENCE_LABELS = {
+    "": "Présence du composant non précisée",
+    "present": "Composant vulnérable présent",
+    "absent": "Composant vulnérable absent",
+    "unknown": "Présence du composant inconnue",
+}
 
 # Palette proposée pour les tags (la couleur est stockée en #RRGGBB dans SQLite).
 TAG_COLORS = (
@@ -34,12 +43,16 @@ DEFAULT_SETTINGS: dict[str, str] = {
     "default_poll_interval": "30",
     "http_timeout": "20",
     "max_items": "50",
-    "user_agent": "CyberVeille/1.0.2 (outil local de veille cyber)",
+    "user_agent": "CyberVeille/1.1.0 (outil local de veille cyber)",
     "auto_enrich_cves": "1",
     "cve_cache_hours": "24",
     "cve_api_url": "https://services.nvd.nist.gov/rest/json/cves/2.0",
     "nvd_api_key": "",
     "cve_enrich_delay": "",
+    "ciso_api_url": "",
+    "ciso_api_token": "",
+    "ciso_folder_id": "",
+    "language": "fr",
 }
 
 SOURCES_TABLE_DEF = """(
@@ -137,6 +150,11 @@ VULNERABILITIES_TABLE_DEF = """(
         CHECK(enrichment_status IN ('', 'ok', 'not_found', 'error')),
     enrichment_message TEXT NOT NULL DEFAULT '',
     enriched_at TEXT,
+    not_applicable INTEGER NOT NULL DEFAULT 0 CHECK(not_applicable IN (0, 1)),
+    not_applicable_reason TEXT NOT NULL DEFAULT '',
+    component_present TEXT NOT NULL DEFAULT ''
+        CHECK(component_present IN ('', 'present', 'absent', 'unknown')),
+    not_applicable_at TEXT,
     created_at TEXT NOT NULL,
     updated_at TEXT NOT NULL
 )"""
@@ -151,6 +169,15 @@ INCIDENT_VULNERABILITIES_TABLE_DEF = """(
     incident_id INTEGER NOT NULL REFERENCES incidents(id) ON DELETE CASCADE,
     vulnerability_id INTEGER NOT NULL REFERENCES vulnerabilities(id) ON DELETE CASCADE,
     PRIMARY KEY (incident_id, vulnerability_id)
+)"""
+
+CISO_EXPORTS_TABLE_DEF = """(
+    entity_type TEXT NOT NULL CHECK(entity_type IN ('incident', 'vulnerability')),
+    entity_key TEXT NOT NULL CHECK(length(trim(entity_key)) > 0),
+    remote_id TEXT NOT NULL CHECK(length(trim(remote_id)) > 0),
+    remote_url TEXT NOT NULL DEFAULT '',
+    created_at TEXT NOT NULL,
+    PRIMARY KEY (entity_type, entity_key)
 )"""
 
 CORE_TABLE_SQL = {
@@ -173,6 +200,10 @@ VULNERABILITIES_TABLE_SQL = (
     f"CREATE TABLE IF NOT EXISTS incident_vulnerabilities {INCIDENT_VULNERABILITIES_TABLE_DEF}",
 )
 
+CISO_EXPORTS_TABLE_SQL = (
+    f"CREATE TABLE IF NOT EXISTS ciso_exports {CISO_EXPORTS_TABLE_DEF}",
+)
+
 INDEX_STATEMENTS = (
     "CREATE INDEX IF NOT EXISTS idx_articles_source ON articles(source_id)",
     "CREATE INDEX IF NOT EXISTS idx_articles_published ON articles(published_at)",
@@ -188,19 +219,20 @@ INDEX_STATEMENTS = (
 VULNERABILITIES_INDEX_STATEMENTS = (
     "CREATE INDEX IF NOT EXISTS idx_vulnerabilities_severity ON vulnerabilities(cvss_severity)",
     "CREATE INDEX IF NOT EXISTS idx_vulnerabilities_enrichment ON vulnerabilities(enrichment_status)",
+    "CREATE INDEX IF NOT EXISTS idx_vulnerabilities_not_applicable ON vulnerabilities(not_applicable)",
     "CREATE INDEX IF NOT EXISTS idx_article_vulnerabilities_vuln ON article_vulnerabilities(vulnerability_id)",
     "CREATE INDEX IF NOT EXISTS idx_incident_vulnerabilities_vuln ON incident_vulnerabilities(vulnerability_id)",
 )
 
-SCHEMA_SQL = ";\n".join(
-    [
-        *CORE_TABLE_SQL.values(),
-        *TAGS_TABLE_SQL,
-        *VULNERABILITIES_TABLE_SQL,
-        *INDEX_STATEMENTS,
-        *VULNERABILITIES_INDEX_STATEMENTS,
-    ]
-) + ";\n"
+SCHEMA_STATEMENTS = (
+    *CORE_TABLE_SQL.values(),
+    *TAGS_TABLE_SQL,
+    *VULNERABILITIES_TABLE_SQL,
+    *CISO_EXPORTS_TABLE_SQL,
+    *INDEX_STATEMENTS,
+    *VULNERABILITIES_INDEX_STATEMENTS,
+)
+SCHEMA_SQL = ";\n".join(SCHEMA_STATEMENTS) + ";\n"
 
 # Colonnes attendues par la couche d'accès. Elles servent à réparer une base issue d'une
 # version ancienne (ou d'une migration interrompue) avant d'appliquer les étapes suivantes.
@@ -507,6 +539,10 @@ def _prune_orphan_vulnerabilities(conn: sqlite3.Connection) -> None:
         "AND NOT EXISTS "
         "(SELECT 1 FROM incident_vulnerabilities iv WHERE iv.vulnerability_id = vulnerabilities.id)"
     )
+    conn.execute(
+        "DELETE FROM ciso_exports WHERE entity_type = 'vulnerability' "
+        "AND entity_key NOT IN (SELECT cve FROM vulnerabilities)"
+    )
 
 
 def _migrate_v2_to_v3(conn: sqlite3.Connection) -> None:
@@ -530,10 +566,52 @@ def _migrate_v2_to_v3(conn: sqlite3.Connection) -> None:
     )
 
 
+def _migrate_v3_to_v4(conn: sqlite3.Connection) -> None:
+    """Schéma 4 : liaison locale vers les fiches créées dans CISO Assistant."""
+    for ddl in CISO_EXPORTS_TABLE_SQL:
+        conn.execute(ddl)
+    # Met à jour le User-Agent par défaut des versions précédentes.
+    conn.execute(
+        "UPDATE settings SET value = ? WHERE key = 'user_agent' AND value IN (?, ?, ?)",
+        (
+            DEFAULT_SETTINGS["user_agent"],
+            "CyberVeille/1.0.2 (outil local de veille cyber)",
+            "CyberVeille/1.0.1 (outil local de veille cyber)",
+            "CyberVeille/1.0 (outil local de veille cyber)",
+        ),
+    )
+
+
+def _migrate_v4_to_v5(conn: sqlite3.Connection) -> None:
+    """Schéma 5 : non-applicabilité des vulnérabilités, motif et présence du composant."""
+    _ensure_columns(
+        conn,
+        "vulnerabilities",
+        (
+            ("not_applicable", "INTEGER NOT NULL DEFAULT 0 CHECK(not_applicable IN (0, 1))"),
+            ("not_applicable_reason", "TEXT NOT NULL DEFAULT ''"),
+            (
+                "component_present",
+                "TEXT NOT NULL DEFAULT '' CHECK(component_present IN ('', 'present', 'absent', 'unknown'))",
+            ),
+            ("not_applicable_at", "TEXT"),
+        ),
+    )
+    conn.execute(
+        "CREATE INDEX IF NOT EXISTS idx_vulnerabilities_not_applicable "
+        "ON vulnerabilities(not_applicable)"
+    )
+
+
 # Chaque clé N est l'étape de migration du schéma N vers N+1. Pour ajouter une version,
 # incrémenter SCHEMA_VERSION et enregistrer l'étape correspondante : les bases de toute
 # version antérieure (y compris non versionnées, user_version = 0) seront migrées à la suite.
-MIGRATIONS: dict[int, Any] = {1: _migrate_v1_to_v2, 2: _migrate_v2_to_v3}
+MIGRATIONS: dict[int, Any] = {
+    1: _migrate_v1_to_v2,
+    2: _migrate_v2_to_v3,
+    3: _migrate_v3_to_v4,
+    4: _migrate_v4_to_v5,
+}
 
 
 def _escape_like(value: str) -> str:
@@ -544,95 +622,194 @@ def _like(value: str) -> str:
     return f"%{_escape_like(value.strip())}%"
 
 
+DB_BUSY_TIMEOUT_SECONDS = 30.0
+_DB_BUSY_MESSAGE = (
+    "La base SQLite est occupée par une autre instance de CyberVeille. "
+    "Réessayez dans quelques instants."
+)
+
+
+def _is_busy_error(exc: BaseException) -> bool:
+    message = str(exc).lower()
+    return "locked" in message or "busy" in message
+
+
+def _busy_error(exc: BaseException) -> sqlite3.OperationalError:
+    error = sqlite3.OperationalError(tr(_DB_BUSY_MESSAGE))
+    error.__cause__ = exc
+    return error
+
+
 class Database:
-    """Base SQLite unique, sûre pour les accès concurrents UI / collecte."""
+    """Base SQLite unique, sûre pour les accès concurrents UI / collecte et multi-instances.
+
+    Plusieurs instances de l'application (processus distincts) peuvent ouvrir le même fichier :
+    le mode WAL autorise lectures et écritures simultanées, les écritures sont sérialisées par
+    ``BEGIN IMMEDIATE`` avec temporisation et nouvelles tentatives en cas de verrou, et la
+    création / migration du schéma est atomique entre processus (une seule instance migre).
+    """
 
     def __init__(self, path: str | Path):
         self.path = str(path)
         if self.path != ":memory:":
             Path(self.path).expanduser().parent.mkdir(parents=True, exist_ok=True)
         self._lock = threading.RLock()
-        self._conn = sqlite3.connect(self.path, timeout=15, check_same_thread=False, isolation_level=None)
+        self._conn = sqlite3.connect(
+            self.path,
+            timeout=DB_BUSY_TIMEOUT_SECONDS,
+            check_same_thread=False,
+            isolation_level=None,
+        )
         self._conn.row_factory = sqlite3.Row
-        self._conn.execute("PRAGMA foreign_keys = ON")
-        self._conn.execute("PRAGMA busy_timeout = 10000")
-        if self.path != ":memory:":
-            self._conn.execute("PRAGMA journal_mode = WAL")
-            self._conn.execute("PRAGMA synchronous = NORMAL")
         try:
+            self._configure_connection()
             self._init_schema()
         except BaseException:
             self._conn.close()
             raise
 
     # ------------------------------------------------------------------ socle
+    def _configure_connection(self) -> None:
+        """Réglages SQLite adaptés au partage du fichier entre plusieurs instances."""
+        self._conn.execute("PRAGMA foreign_keys = ON")
+        self._conn.execute(f"PRAGMA busy_timeout = {int(DB_BUSY_TIMEOUT_SECONDS * 1000)}")
+        if self.path == ":memory:":
+            return
+        self._retry_busy(self._enable_wal)
+        self._conn.execute("PRAGMA synchronous = NORMAL")
+
+    def _enable_wal(self) -> None:
+        row = self._conn.execute("PRAGMA journal_mode").fetchone()
+        if row is not None and str(row[0]).lower() == "wal":
+            return
+        self._conn.execute("PRAGMA journal_mode = WAL")
+
+    def _retry_busy(self, action):
+        """Exécute une opération courte en réessayant tant que la base est verrouillée."""
+        deadline = time.monotonic() + DB_BUSY_TIMEOUT_SECONDS
+        attempt = 0
+        while True:
+            try:
+                return action()
+            except sqlite3.OperationalError as exc:
+                if not _is_busy_error(exc):
+                    raise
+                if time.monotonic() >= deadline:
+                    raise _busy_error(exc) from exc
+                attempt += 1
+                time.sleep(min(0.03 * attempt, 0.25))
+
+    def _begin_immediate(self) -> None:
+        """Démarre une transaction d'écriture en attendant poliment les autres instances."""
+        deadline = time.monotonic() + DB_BUSY_TIMEOUT_SECONDS
+        attempt = 0
+        while True:
+            try:
+                self._conn.execute("BEGIN IMMEDIATE")
+                return
+            except sqlite3.OperationalError as exc:
+                if not _is_busy_error(exc):
+                    raise
+                if time.monotonic() >= deadline:
+                    raise _busy_error(exc) from exc
+                attempt += 1
+                time.sleep(min(0.03 * attempt, 0.25))
+
     def _init_schema(self) -> None:
-        """Crée ou migre automatiquement la base, quelle que soit sa version d'origine."""
+        """Crée ou migre automatiquement la base, quelle que soit sa version d'origine.
+
+        L'opération se fait sous verrou d'écriture (``BEGIN IMMEDIATE``) : si deux instances
+        ouvrent simultanément une base neuve ou ancienne, la seconde attend, puis constate que
+        le schéma est déjà à jour sans rejouer la création ni les migrations.
+        """
         with self._lock:
-            version = int(self._conn.execute("PRAGMA user_version").fetchone()[0])
-            if version > SCHEMA_VERSION:
-                raise RuntimeError(
-                    f"Base de données créée par une version plus récente de CyberVeille "
-                    f"(schéma {version} > {SCHEMA_VERSION})."
-                )
-            existing_tables = {
-                str(row[0])
-                for row in self._conn.execute(
-                    "SELECT name FROM sqlite_master WHERE type = 'table' AND name NOT LIKE 'sqlite_%'"
-                ).fetchall()
-            }
-            if not existing_tables:
-                # Base neuve (ou fichier vide) : schéma courant directement.
-                self._conn.executescript(SCHEMA_SQL)
-                self._conn.execute(f"PRAGMA user_version = {SCHEMA_VERSION}")
-            elif version < SCHEMA_VERSION:
-                # Base existante d'une version antérieure, y compris non versionnée (user_version = 0).
-                # On migrate dans une transaction : en cas d'échec, la base reste intacte.
-                self._conn.execute("PRAGMA foreign_keys = OFF")
+            self._conn.execute("PRAGMA foreign_keys = OFF")
+            try:
+                self._begin_immediate()
                 try:
-                    self._conn.execute("BEGIN IMMEDIATE")
-                    try:
+                    version = int(self._conn.execute("PRAGMA user_version").fetchone()[0])
+                    if version > SCHEMA_VERSION:
+                        raise RuntimeError(
+                            tr(
+                                "Base de données créée par une version plus récente de CyberVeille "
+                                "(schéma {version} > {current}).",
+                                version=version,
+                                current=SCHEMA_VERSION,
+                            )
+                        )
+                    existing_tables = {
+                        str(row[0])
+                        for row in self._conn.execute(
+                            "SELECT name FROM sqlite_master WHERE type = 'table' AND name NOT LIKE 'sqlite_%'"
+                        ).fetchall()
+                    }
+                    if not existing_tables:
+                        # Base neuve (ou fichier vide) : schéma courant directement.
+                        for statement in SCHEMA_STATEMENTS:
+                            self._conn.execute(statement)
+                        self._conn.execute(f"PRAGMA user_version = {SCHEMA_VERSION}")
+                    elif version < SCHEMA_VERSION:
+                        # Base existante d'une version antérieure, y compris non versionnée (user_version = 0).
                         _ensure_core_schema(self._conn)
                         current = version if version >= 1 else 1
                         while current < SCHEMA_VERSION:
                             migration = MIGRATIONS.get(current)
                             if migration is None:
                                 raise RuntimeError(
-                                    f"Aucune migration automatique n'est disponible depuis le schéma {current}."
+                                    tr(
+                                        "Aucune migration automatique n'est disponible depuis le schéma {current}.",
+                                        current=current,
+                                    )
                                 )
                             migration(self._conn)
                             current += 1
                         self._conn.execute(f"PRAGMA user_version = {SCHEMA_VERSION}")
-                    except BaseException:
+                    # Paramètres par défaut manquants
+                    for key, value in DEFAULT_SETTINGS.items():
+                        self._conn.execute(
+                            "INSERT OR IGNORE INTO settings(key, value) VALUES (?, ?)", (key, value)
+                        )
+                except BaseException:
+                    if self._conn.in_transaction:
                         self._conn.execute("ROLLBACK")
-                        raise
-                    else:
-                        self._conn.execute("COMMIT")
-                finally:
-                    self._conn.execute("PRAGMA foreign_keys = ON")
-            # Paramètres par défaut manquants
-            for key, value in DEFAULT_SETTINGS.items():
-                self._conn.execute("INSERT OR IGNORE INTO settings(key, value) VALUES (?, ?)", (key, value))
+                    raise
+                else:
+                    self._conn.execute("COMMIT")
+            finally:
+                self._conn.execute("PRAGMA foreign_keys = ON")
 
     @contextmanager
     def _tx(self) -> Iterator[sqlite3.Connection]:
         with self._lock:
-            self._conn.execute("BEGIN IMMEDIATE")
+            self._begin_immediate()
             try:
                 yield self._conn
             except BaseException:
-                self._conn.execute("ROLLBACK")
+                if self._conn.in_transaction:
+                    try:
+                        self._conn.execute("ROLLBACK")
+                    except sqlite3.Error:
+                        pass
                 raise
             else:
                 self._conn.execute("COMMIT")
 
     def _query(self, sql: str, params: Sequence[Any] = ()) -> list[sqlite3.Row]:
         with self._lock:
-            return self._conn.execute(sql, params).fetchall()
+            return self._retry_busy(lambda: self._conn.execute(sql, params).fetchall())
 
     def _one(self, sql: str, params: Sequence[Any] = ()) -> sqlite3.Row | None:
         with self._lock:
-            return self._conn.execute(sql, params).fetchone()
+            return self._retry_busy(lambda: self._conn.execute(sql, params).fetchone())
+
+    def data_version(self) -> int:
+        """Jeton SQLite qui change dès qu'une autre connexion modifie la base.
+
+        Permet à une instance de détecter les écritures d'une autre instance (ou d'un autre
+        processus) et de rafraîchir son affichage sans scruter les tables.
+        """
+        row = self._one("PRAGMA data_version")
+        return int(row[0]) if row is not None else 0
 
     def close(self) -> None:
         with self._lock:
@@ -686,9 +863,9 @@ class Database:
         while cleaned.startswith("#"):
             cleaned = cleaned[1:].lstrip()
         if not cleaned:
-            raise ValueError("Le nom du tag est obligatoire.")
+            raise ValueError(tr("Le nom du tag est obligatoire."))
         if len(cleaned) > TAG_NAME_MAX_LENGTH:
-            raise ValueError(f"Le nom du tag ne doit pas dépasser {TAG_NAME_MAX_LENGTH} caractères.")
+            raise ValueError(tr("Le nom du tag ne doit pas dépasser {max} caractères.", max=TAG_NAME_MAX_LENGTH))
         return cleaned
 
     @staticmethod
@@ -697,7 +874,7 @@ class Database:
         if not value:
             return (fallback or TAG_COLORS[0]).upper()
         if not _HEX_COLOR_RE.match(value):
-            raise ValueError("Couleur de tag invalide (format attendu : #RRGGBB).")
+            raise ValueError(tr("Couleur de tag invalide (format attendu : #RRGGBB)."))
         return value.upper()
 
     @staticmethod
@@ -758,7 +935,7 @@ class Database:
         with self._tx() as conn:
             clash = conn.execute("SELECT 1 FROM tags WHERE name = ? COLLATE NOCASE", (cleaned,)).fetchone()
             if clash is not None:
-                raise ValueError(f"Un tag nommé « {cleaned} » existe déjà.")
+                raise ValueError(tr("Un tag nommé « {name} » existe déjà.", name=cleaned))
             if color:
                 chosen = self._clean_tag_color(color)
             else:
@@ -773,7 +950,7 @@ class Database:
     def update_tag(self, tag_id: int, name: str | None = None, color: str | None = None) -> None:
         existing = self.get_tag(tag_id)
         if existing is None:
-            raise ValueError("Tag introuvable.")
+            raise ValueError(tr("Tag introuvable."))
         new_name = self._clean_tag_name(existing["name"] if name is None else name)
         new_color = self._clean_tag_color(existing["color"] if color is None else color)
         with self._tx() as conn:
@@ -781,7 +958,7 @@ class Database:
                 "SELECT 1 FROM tags WHERE name = ? COLLATE NOCASE AND id <> ?", (new_name, int(tag_id))
             ).fetchone()
             if clash is not None:
-                raise ValueError(f"Un tag nommé « {new_name} » existe déjà.")
+                raise ValueError(tr("Un tag nommé « {name} » existe déjà.", name=new_name))
             conn.execute(
                 "UPDATE tags SET name = ?, color = ? WHERE id = ?", (new_name, new_color, int(tag_id))
             )
@@ -846,13 +1023,13 @@ class Database:
     def set_article_tags(self, article_id: int, tag_ids: Iterable[int] | None) -> None:
         with self._tx() as conn:
             if conn.execute("SELECT 1 FROM articles WHERE id = ?", (int(article_id),)).fetchone() is None:
-                raise ValueError("Article introuvable.")
+                raise ValueError(tr("Article introuvable."))
             self._apply_tags(conn, "article_tags", "article_id", int(article_id), tag_ids)
 
     def set_incident_tags(self, incident_id: int, tag_ids: Iterable[int] | None) -> None:
         with self._tx() as conn:
             if conn.execute("SELECT 1 FROM incidents WHERE id = ?", (int(incident_id),)).fetchone() is None:
-                raise ValueError("Incident introuvable.")
+                raise ValueError(tr("Incident introuvable."))
             self._apply_tags(conn, "incident_tags", "incident_id", int(incident_id), tag_ids)
             conn.execute("UPDATE incidents SET updated_at = ? WHERE id = ?", (utc_now_iso(), int(incident_id)))
 
@@ -900,12 +1077,12 @@ class Database:
         name = str(data.get("name", base.get("name", ""))).strip()
         url = str(data.get("url", base.get("url", ""))).strip()
         if not name:
-            raise ValueError("Le nom de la source est obligatoire.")
+            raise ValueError(tr("Le nom de la source est obligatoire."))
         if not url:
-            raise ValueError("L'URL de la source est obligatoire.")
+            raise ValueError(tr("L'URL de la source est obligatoire."))
         mode = str(data.get("mode", base.get("mode", "rss"))).strip().lower()
         if mode not in SOURCE_MODES:
-            raise ValueError("Le type de source doit être « rss » ou « html ».")
+            raise ValueError(tr("Le type de source doit être « rss » ou « html »."))
         if "selectors" in data:
             selectors = data["selectors"]
         elif "selectors_json" in data:
@@ -952,7 +1129,7 @@ class Database:
     def update_source(self, source_id: int, data: Mapping[str, Any]) -> None:
         existing = self.get_source(source_id)
         if existing is None:
-            raise ValueError("Source introuvable.")
+            raise ValueError(tr("Source introuvable."))
         cleaned = self._clean_source_data(data, existing)
         with self._tx() as conn:
             conn.execute(
@@ -978,7 +1155,7 @@ class Database:
 
     def mark_source_run(self, source_id: int, status: str, message: str, when: str | None = None) -> None:
         if status not in ("ok", "error"):
-            raise ValueError("Statut de collecte invalide.")
+            raise ValueError(tr("Statut de collecte invalide."))
         with self._tx() as conn:
             conn.execute(
                 "UPDATE sources SET last_run_at = ?, last_status = ?, last_message = ? WHERE id = ?",
@@ -1004,7 +1181,7 @@ class Database:
         with self._tx() as conn:
             exists = conn.execute("SELECT 1 FROM sources WHERE id = ?", (int(source_id),)).fetchone()
             if exists is None:
-                raise ValueError("Source introuvable pour l'enregistrement des articles.")
+                raise ValueError(tr("Source introuvable pour l'enregistrement des articles."))
             for item in items:
                 get = item.get if isinstance(item, Mapping) else (lambda key, default=None, _i=item: getattr(_i, key, default))
                 title = str(get("title") or "(Sans titre)").strip() or "(Sans titre)"
@@ -1145,11 +1322,11 @@ class Database:
     @staticmethod
     def _validate_incident_fields(title: str, severity: str, status: str) -> None:
         if not title.strip():
-            raise ValueError("Le titre de l'incident est obligatoire.")
+            raise ValueError(tr("Le titre de l'incident est obligatoire."))
         if severity not in SEVERITIES:
-            raise ValueError(f"Gravité invalide : {severity}")
+            raise ValueError(tr("Gravité invalide : {value}", value=severity))
         if status not in INCIDENT_STATUSES:
-            raise ValueError(f"Statut invalide : {status}")
+            raise ValueError(tr("Statut invalide : {value}", value=status))
 
     def add_incident(
         self,
@@ -1190,7 +1367,7 @@ class Database:
     ) -> None:
         title = title.strip()
         if title == "":
-            raise ValueError("Le titre de l'incident est obligatoire.")
+            raise ValueError(tr("Le titre de l'incident est obligatoire."))
         self._validate_incident_fields(title, severity, status)
         now = utc_now_iso()
         with self._tx() as conn:
@@ -1198,7 +1375,7 @@ class Database:
                 "SELECT status, closed_at FROM incidents WHERE id = ?", (int(incident_id),)
             ).fetchone()
             if existing is None:
-                raise ValueError("Incident introuvable.")
+                raise ValueError(tr("Incident introuvable."))
             closed_at = existing["closed_at"]
             if status == "Clos":
                 if existing["status"] != "Clos" or not closed_at:
@@ -1220,6 +1397,10 @@ class Database:
         with self._tx() as conn:
             cur = conn.execute("DELETE FROM incidents WHERE id = ?", (int(incident_id),))
             if cur.rowcount > 0:
+                conn.execute(
+                    "DELETE FROM ciso_exports WHERE entity_type = 'incident' AND entity_key = ?",
+                    (str(int(incident_id)),),
+                )
                 _prune_orphan_vulnerabilities(conn)
             return cur.rowcount > 0
 
@@ -1279,7 +1460,7 @@ class Database:
         with self._tx() as conn:
             incident = conn.execute("SELECT 1 FROM incidents WHERE id = ?", (int(incident_id),)).fetchone()
             if incident is None:
-                raise ValueError("Incident introuvable.")
+                raise ValueError(tr("Incident introuvable."))
             added = 0
             now = utc_now_iso()
             for article_id in ids:
@@ -1399,7 +1580,7 @@ class Database:
     def _normalize_cve(cve: Any) -> str:
         value = str(cve or "").strip().upper()
         if not CVE_RE.fullmatch(value):
-            raise ValueError("Identifiant CVE invalide.")
+            raise ValueError(tr("Identifiant CVE invalide."))
         return value
 
     def list_vulnerabilities(
@@ -1407,6 +1588,7 @@ class Database:
         search: str = "",
         severity: str = "",
         enrichment: str = "",
+        applicability: str = "",
         limit: int = 500,
     ) -> list[sqlite3.Row]:
         where: list[str] = []
@@ -1415,9 +1597,10 @@ class Database:
             like = _like(search)
             where.append(
                 "(v.cve LIKE ? ESCAPE '!' OR v.title LIKE ? ESCAPE '!' OR v.description LIKE ? ESCAPE '!' "
-                "OR v.products_json LIKE ? ESCAPE '!' OR v.cwes_json LIKE ? ESCAPE '!')"
+                "OR v.products_json LIKE ? ESCAPE '!' OR v.cwes_json LIKE ? ESCAPE '!' "
+                "OR v.not_applicable_reason LIKE ? ESCAPE '!')"
             )
-            params.extend([like, like, like, like, like])
+            params.extend([like, like, like, like, like, like])
         if severity:
             if severity == "none":
                 where.append("v.cvss_severity = ''")
@@ -1430,6 +1613,10 @@ class Database:
             elif enrichment in ("ok", "not_found", "error"):
                 where.append("v.enrichment_status = ?")
                 params.append(enrichment)
+        if applicability == "applicable":
+            where.append("v.not_applicable = 0")
+        elif applicability == "not_applicable":
+            where.append("v.not_applicable = 1")
         clause = ("WHERE " + " AND ".join(where)) if where else ""
         params.append(max(1, int(limit)))
         return self._query(
@@ -1537,6 +1724,61 @@ class Database:
                 _sync_incident_vulnerabilities(conn, int(row[0]), row[1], row[2])
             _prune_orphan_vulnerabilities(conn)
 
+    # ---------------------------------------------------- CISO Assistant
+    @staticmethod
+    def _clean_ciso_entity(entity_type: str, entity_key: Any) -> tuple[str, str]:
+        kind = str(entity_type or "").strip().lower()
+        if kind not in ("incident", "vulnerability"):
+            raise ValueError(tr("Type d'élément CISO Assistant invalide."))
+        key = str(entity_key or "").strip()
+        if kind == "vulnerability":
+            key = key.upper()
+        if not key:
+            raise ValueError(tr("Identifiant local obligatoire pour CISO Assistant."))
+        return kind, key
+
+    def save_ciso_export(
+        self, entity_type: str, entity_key: Any, remote_id: str, remote_url: str = ""
+    ) -> None:
+        """Mémorise la fiche créée dans CISO Assistant pour éviter les doublons."""
+        kind, key = self._clean_ciso_entity(entity_type, entity_key)
+        remote = str(remote_id or "").strip()
+        if not remote:
+            raise ValueError(tr("Identifiant distant CISO Assistant obligatoire."))
+        now = utc_now_iso()
+        with self._tx() as conn:
+            conn.execute(
+                "INSERT INTO ciso_exports(entity_type, entity_key, remote_id, remote_url, created_at) "
+                "VALUES (?, ?, ?, ?, ?) "
+                "ON CONFLICT(entity_type, entity_key) DO UPDATE SET "
+                "remote_id = excluded.remote_id, remote_url = excluded.remote_url, "
+                "created_at = excluded.created_at",
+                (kind, key, remote[:200], str(remote_url or "").strip()[:500], now),
+            )
+
+    def get_ciso_export(self, entity_type: str, entity_key: Any) -> sqlite3.Row | None:
+        kind, key = self._clean_ciso_entity(entity_type, entity_key)
+        return self._one(
+            "SELECT * FROM ciso_exports WHERE entity_type = ? AND entity_key = ?", (kind, key)
+        )
+
+    def list_ciso_exports(self, entity_type: str) -> dict[str, sqlite3.Row]:
+        kind = str(entity_type or "").strip().lower()
+        if kind not in ("incident", "vulnerability"):
+            raise ValueError(tr("Type d'élément CISO Assistant invalide."))
+        rows = self._query(
+            "SELECT * FROM ciso_exports WHERE entity_type = ? ORDER BY created_at DESC", (kind,)
+        )
+        return {str(row["entity_key"]): row for row in rows}
+
+    def delete_ciso_export(self, entity_type: str, entity_key: Any) -> bool:
+        kind, key = self._clean_ciso_entity(entity_type, entity_key)
+        with self._tx() as conn:
+            cur = conn.execute(
+                "DELETE FROM ciso_exports WHERE entity_type = ? AND entity_key = ?", (kind, key)
+            )
+            return cur.rowcount > 0
+
     def update_vulnerability_enrichment(self, cve: str, data: Mapping[str, Any]) -> None:
         cve_value = self._normalize_cve(data.get("cve") or cve)
         now = utc_now_iso()
@@ -1577,10 +1819,44 @@ class Database:
                 ),
             )
 
+    def set_vulnerability_not_applicable(
+        self, cve: str, reason: str = "", component_present: str = ""
+    ) -> None:
+        """Marque une CVE comme non applicable avec un motif et la présence du composant."""
+        cve_value = self._normalize_cve(cve)
+        presence = str(component_present or "").strip().lower()
+        if presence not in COMPONENT_PRESENCES:
+            raise ValueError(tr("Indicateur de présence du composant invalide."))
+        reason_value = str(reason or "").strip()[:1000]
+        now = utc_now_iso()
+        with self._tx() as conn:
+            row = conn.execute(
+                "SELECT id FROM vulnerabilities WHERE cve = ?", (cve_value,)
+            ).fetchone()
+            if row is None:
+                raise ValueError(tr("Vulnérabilité introuvable."))
+            conn.execute(
+                "UPDATE vulnerabilities SET not_applicable = 1, not_applicable_reason = ?, "
+                "component_present = ?, not_applicable_at = ? WHERE id = ?",
+                (reason_value, presence, now, int(row[0])),
+            )
+
+    def clear_vulnerability_not_applicable(self, cve: str) -> None:
+        """Rétablit une CVE comme applicable (efface motif et présence du composant)."""
+        cve_value = self._normalize_cve(cve)
+        with self._tx() as conn:
+            cur = conn.execute(
+                "UPDATE vulnerabilities SET not_applicable = 0, not_applicable_reason = '', "
+                "component_present = '', not_applicable_at = NULL WHERE cve = ?",
+                (cve_value,),
+            )
+            if cur.rowcount == 0:
+                raise ValueError(tr("Vulnérabilité introuvable."))
+
     def mark_vulnerability_enrichment(self, cve: str, status: str, message: str = "") -> None:
         status_value = str(status or "")
         if status_value not in ("ok", "not_found", "error"):
-            raise ValueError("Statut d'enrichissement invalide.")
+            raise ValueError(tr("Statut d'enrichissement invalide."))
         cve_value = self._normalize_cve(cve)
         now = utc_now_iso()
         with self._tx() as conn:
@@ -1621,7 +1897,8 @@ class Database:
                    SUM(CASE WHEN enrichment_status = 'not_found' THEN 1 ELSE 0 END) AS not_found,
                    SUM(CASE WHEN cvss_severity IN ('Critique', 'Élevée') THEN 1 ELSE 0 END) AS high_or_critical,
                    SUM(CASE WHEN cvss_severity = 'Critique' THEN 1 ELSE 0 END) AS critical,
-                   SUM(CASE WHEN exploit_known = 1 THEN 1 ELSE 0 END) AS exploit_known
+                   SUM(CASE WHEN exploit_known = 1 THEN 1 ELSE 0 END) AS exploit_known,
+                   SUM(CASE WHEN not_applicable = 1 THEN 1 ELSE 0 END) AS not_applicable
               FROM vulnerabilities
             """
         )
@@ -1629,6 +1906,7 @@ class Database:
             return {
                 "total": 0, "enriched": 0, "pending": 0, "errors": 0,
                 "not_found": 0, "high_or_critical": 0, "critical": 0, "exploit_known": 0,
+                "not_applicable": 0,
             }
         return {key: int(row[key] or 0) for key in row.keys()}
 
@@ -1978,4 +2256,6 @@ __all__ = [
     "SOURCE_MODES",
     "DEFAULT_SETTINGS",
     "TAG_COLORS",
+    "COMPONENT_PRESENCES",
+    "COMPONENT_PRESENCE_LABELS",
 ]

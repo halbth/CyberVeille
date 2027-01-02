@@ -21,6 +21,7 @@ from PySide6.QtWidgets import (
     QWidgetItem,
 )
 
+from ..i18n import tr
 from . import icons, theme
 
 
@@ -226,9 +227,9 @@ class TagsCell(QWidget):
                 layout.addWidget(more, 0, Qt.AlignmentFlag.AlignVCenter)
         layout.addStretch(1)
         if tag_list:
-            self.setToolTip("Tags : " + ", ".join(theme.tag_name(str(t["name"])) for t in tag_list))
+            self.setToolTip(tr("Tags : ") + ", ".join(theme.tag_name(str(t["name"])) for t in tag_list))
         else:
-            self.setToolTip("Aucun tag")
+            self.setToolTip(tr("Aucun tag"))
         _pass_mouse_events(self)
 
 
@@ -241,7 +242,7 @@ class CvePillButton(QPushButton):
         super().__init__(str(cve).upper(), parent)
         self.cve = str(cve).strip().upper()
         self.setCursor(Qt.CursorShape.PointingHandCursor)
-        self.setToolTip(f"Ouvrir la fiche de vulnérabilité {self.cve}")
+        self.setToolTip(tr("Ouvrir la fiche de vulnérabilité {cve}", cve=self.cve))
         self.setStyleSheet(theme.cve_button_style(compact=compact))
         self.setFixedHeight(20 if compact else 22)
         self.setSizePolicy(QSizePolicy.Policy.Fixed, QSizePolicy.Policy.Fixed)
@@ -263,7 +264,7 @@ class TagChips(QWidget):
         clear_layout(self._flow)
         tag_list = list(tags or [])
         if not tag_list:
-            label = QLabel(self._empty_text)
+            label = QLabel(tr(self._empty_text))
             label.setStyleSheet(f"color: {theme.FAINT}; font-size: 12px; font-style: italic;")
             self._flow.addWidget(label)
         else:
@@ -278,10 +279,10 @@ class SearchInput(QLineEdit):
     def __init__(self, placeholder: str = "Rechercher…", parent: QWidget | None = None):
         super().__init__(parent)
         self.setObjectName("SearchInput")
-        self.setPlaceholderText(placeholder)
+        self.setPlaceholderText(tr(placeholder))
         self.addAction(icons.icon("search", theme.FAINT, 16), QLineEdit.ActionPosition.LeadingPosition)
         self._clear_action = self.addAction(icons.icon("x", theme.FAINT, 14), QLineEdit.ActionPosition.TrailingPosition)
-        self._clear_action.setToolTip("Effacer la recherche")
+        self._clear_action.setToolTip(tr("Effacer la recherche"))
         self._clear_action.setVisible(False)
         self._clear_action.triggered.connect(self.clear)
         self.textChanged.connect(lambda text: self._clear_action.setVisible(bool(text)))
@@ -298,9 +299,9 @@ class PageHeader(QWidget):
         outer.setSpacing(16)
         text_col = QVBoxLayout()
         text_col.setSpacing(3)
-        self.title_label = QLabel(title)
+        self.title_label = QLabel(tr(title))
         self.title_label.setObjectName("PageTitle")
-        self.subtitle_label = QLabel(subtitle)
+        self.subtitle_label = QLabel(tr(subtitle))
         self.subtitle_label.setObjectName("PageSubtitle")
         self.subtitle_label.setWordWrap(True)
         text_col.addWidget(self.title_label)
@@ -316,7 +317,7 @@ class PageHeader(QWidget):
 
 
 def primary_button(text: str, icon_name: str | None = None, parent: QWidget | None = None) -> QPushButton:
-    button = QPushButton(text, parent)
+    button = QPushButton(tr(text), parent)
     button.setProperty("variant", "primary")
     button.setCursor(Qt.CursorShape.PointingHandCursor)
     if icon_name:
@@ -326,7 +327,7 @@ def primary_button(text: str, icon_name: str | None = None, parent: QWidget | No
 
 
 def secondary_button(text: str, icon_name: str | None = None, parent: QWidget | None = None) -> QPushButton:
-    button = QPushButton(text, parent)
+    button = QPushButton(tr(text), parent)
     button.setProperty("variant", "secondary")
     button.setCursor(Qt.CursorShape.PointingHandCursor)
     if icon_name:
@@ -336,7 +337,7 @@ def secondary_button(text: str, icon_name: str | None = None, parent: QWidget | 
 
 
 def ghost_button(text: str, icon_name: str | None = None, parent: QWidget | None = None) -> QPushButton:
-    button = QPushButton(text, parent)
+    button = QPushButton(tr(text), parent)
     button.setProperty("variant", "ghost")
     button.setCursor(Qt.CursorShape.PointingHandCursor)
     if icon_name:
@@ -351,7 +352,7 @@ def icon_button(icon_name: str, tooltip: str, color: str = theme.MUTED, variant:
     button.setProperty("variant", variant)
     button.setIcon(icons.icon(icon_name, color, 16))
     button.setIconSize(QSize(16, 16))
-    button.setToolTip(tooltip)
+    button.setToolTip(tr(tooltip))
     button.setCursor(Qt.CursorShape.PointingHandCursor)
     button.setFixedSize(30, 30)
     return button
@@ -372,11 +373,11 @@ class Card(QFrame):
         if title:
             row = QHBoxLayout()
             row.setSpacing(8)
-            self.title_label = QLabel(title)
+            self.title_label = QLabel(tr(title))
             self.title_label.setObjectName("CardTitle")
             row.addWidget(self.title_label)
             if hint:
-                self.hint_label = QLabel(hint)
+                self.hint_label = QLabel(tr(hint))
                 self.hint_label.setObjectName("CardHint")
                 row.addWidget(self.hint_label)
             row.addStretch(1)
@@ -402,7 +403,7 @@ class StatCard(QFrame):
             f"background: {theme.SURFACE_2}; border: 1px solid {theme.BORDER}; border-radius: 10px;"
         )
         top.addWidget(icon_tile)
-        title_label = QLabel(title)
+        title_label = QLabel(tr(title))
         title_label.setStyleSheet(f"color: {theme.MUTED}; font-size: 12px; font-weight: 600;")
         title_label.setWordWrap(True)
         top.addWidget(title_label, 1)
@@ -461,11 +462,11 @@ class EmptyState(QWidget):
             f"background: {theme.SURFACE_2}; border: 1px solid {theme.BORDER}; border-radius: 14px;"
         )
         layout.addWidget(tile, 0, Qt.AlignmentFlag.AlignHCenter)
-        self.title_label = QLabel(title)
+        self.title_label = QLabel(tr(title))
         self.title_label.setStyleSheet(f"color: {theme.TEXT}; font-size: 15px; font-weight: 700;")
         self.title_label.setAlignment(Qt.AlignmentFlag.AlignCenter)
         layout.addWidget(self.title_label)
-        self.text_label = QLabel(text)
+        self.text_label = QLabel(tr(text))
         self.text_label.setObjectName("CardHint")
         self.text_label.setAlignment(Qt.AlignmentFlag.AlignCenter)
         self.text_label.setWordWrap(True)
@@ -536,7 +537,7 @@ class BarChartWidget(QWidget):
             empty_font = QFont(self.font())
             empty_font.setPixelSize(12)
             painter.setFont(empty_font)
-            painter.drawText(plot, int(Qt.AlignmentFlag.AlignCenter), self._empty_text)
+            painter.drawText(plot, int(Qt.AlignmentFlag.AlignCenter), tr(self._empty_text))
             return
 
         slot = plot.width() / max(1, len(data))
@@ -583,10 +584,10 @@ class ProgressRow(QWidget):
         layout = QHBoxLayout(self)
         layout.setContentsMargins(0, 0, 0, 0)
         layout.setSpacing(10)
-        self.label = QLabel(label)
+        self.label = QLabel(tr(label))
         self.label.setStyleSheet(f"color: {theme.TEXT_SOFT}; font-size: 12px; font-weight: 600;")
         self.label.setFixedWidth(label_width)
-        self.label.setToolTip(label)
+        self.label.setToolTip(tr(label))
         layout.addWidget(self.label)
         self.bar = QProgressBar()
         self.bar.setTextVisible(False)

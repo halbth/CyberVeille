@@ -24,6 +24,7 @@ from PySide6.QtWidgets import (
 )
 
 from ..database import INCIDENT_STATUSES, SEVERITIES, Database
+from ..i18n import tr, translate_data
 from ..textutil import extract_cves
 from ..utils import format_datetime, relative_time, truncate
 from . import icons, theme
@@ -74,12 +75,13 @@ def _small_action(text: str, icon_name: str, color: str, tooltip: str = ""):
     button.setIcon(icons.icon(icon_name, color, 14))
     button.setIconSize(QSize(14, 14))
     button.setStyleSheet(f"color: {color}; font-size: 12px; padding: 4px 8px;")
-    button.setToolTip(tooltip)
+    button.setToolTip(tr(tooltip))
     return button
 
 
 class IncidentsPage(QWidget):
     data_changed = Signal()
+    export_ciso_requested = Signal(int)
     open_url_requested = Signal(str)
     open_vulnerability_requested = Signal(str)
     message = Signal(str)
@@ -90,6 +92,8 @@ class IncidentsPage(QWidget):
         self.setObjectName("Page")
         self._selected_incident_id: int | None = None
         self._loading_table = False
+        self._ciso_exporting = False
+        self._detail_ciso_btn = None
         self._debounce = QTimer(self)
         self._debounce.setSingleShot(True)
         self._debounce.setInterval(250)
@@ -100,34 +104,34 @@ class IncidentsPage(QWidget):
         root.setSpacing(14)
 
         self.header = PageHeader(
-            "Incidents & événements",
-            "Corrélez plusieurs sources autour d'un même incident cyber et suivez son traitement.",
+            tr("Incidents & événements"),
+            tr("Corrélez plusieurs sources autour d'un même incident cyber et suivez son traitement."),
         )
-        self.new_btn = primary_button("Nouvel incident", "plus")
+        self.new_btn = primary_button(tr("Nouvel incident"), "plus")
         self.new_btn.clicked.connect(lambda: self.create_incident())
         self.header.add_action(self.new_btn)
         root.addWidget(self.header)
 
         filters = QHBoxLayout()
         filters.setSpacing(8)
-        self.search = SearchInput("Rechercher un incident, une catégorie…")
+        self.search = SearchInput(tr("Rechercher un incident, une catégorie…"))
         self.search.textChanged.connect(lambda _: self._debounce.start())
         filters.addWidget(self.search, 1)
         self.status_combo = QComboBox()
-        self.status_combo.addItem("Tous les statuts", None)
+        self.status_combo.addItem(tr("Tous les statuts"), None)
         for status in INCIDENT_STATUSES:
-            self.status_combo.addItem(status, status)
+            self.status_combo.addItem(translate_data(status), status)
         self.status_combo.currentIndexChanged.connect(lambda _: self.refresh(select_id=None))
         filters.addWidget(self.status_combo)
         self.severity_combo = QComboBox()
-        self.severity_combo.addItem("Toutes les gravités", None)
+        self.severity_combo.addItem(tr("Toutes les gravités"), None)
         for sev in SEVERITIES:
-            self.severity_combo.addItem(sev, sev)
+            self.severity_combo.addItem(translate_data(sev), sev)
         self.severity_combo.currentIndexChanged.connect(lambda _: self.refresh(select_id=None))
         filters.addWidget(self.severity_combo)
         self.tag_combo = QComboBox()
         self.tag_combo.setMinimumWidth(140)
-        self.tag_combo.setToolTip("Filtrer les incidents par tag")
+        self.tag_combo.setToolTip(tr("Filtrer les incidents par tag"))
         self.tag_combo.currentIndexChanged.connect(lambda _: self.refresh(select_id=None))
         filters.addWidget(self.tag_combo)
         self.count_label = QLabel("")
@@ -148,7 +152,7 @@ class IncidentsPage(QWidget):
         self.stack = QStackedWidget()
         list_layout.addWidget(self.stack)
         self.table = QTableWidget(0, 5)
-        self.table.setHorizontalHeaderLabels(["Incident", "Gravité", "Statut", "Sources", "Tags"])
+        self.table.setHorizontalHeaderLabels([tr("Incident"), tr("Gravité"), tr("Statut"), tr("Sources"), tr("Tags")])
         self.table.verticalHeader().setVisible(False)
         self.table.verticalHeader().setDefaultSectionSize(66)
         self.table.horizontalHeader().setFixedHeight(40)
@@ -169,9 +173,9 @@ class IncidentsPage(QWidget):
 
         self.empty = EmptyState(
             "shield",
-            "Aucun incident pour le moment",
-            "Créez un incident pour regrouper plusieurs articles et sources autour d'un même événement cyber.",
-            "Nouvel incident",
+            tr("Aucun incident pour le moment"),
+            tr("Créez un incident pour regrouper plusieurs articles et sources autour d'un même événement cyber."),
+            tr("Nouvel incident"),
         )
         if self.empty.button is not None:
             self.empty.button.clicked.connect(lambda: self.create_incident())
@@ -205,8 +209,8 @@ class IncidentsPage(QWidget):
         previous = self.tag_combo.currentData()
         self.tag_combo.blockSignals(True)
         self.tag_combo.clear()
-        self.tag_combo.addItem("Tous les tags", None)
-        self.tag_combo.addItem("Sans tag", "none")
+        self.tag_combo.addItem(tr("Tous les tags"), None)
+        self.tag_combo.addItem(tr("Sans tag"), "none")
         for row in self.db.list_tags():
             self.tag_combo.addItem(theme.tag_name(str(row["name"])), int(row["id"]))
         if previous is not None:
@@ -250,24 +254,28 @@ class IncidentsPage(QWidget):
                 filler.setFlags(Qt.ItemFlag.ItemIsEnabled | Qt.ItemFlag.ItemIsSelectable)
                 self.table.setItem(row_idx, col, filler)
 
-            category = str(row["category"] or "Sans catégorie")
-            subtitle = f"{category} · Mis à jour {relative_time(row['updated_at'])}"
+            category = translate_data(str(row["category"])) if row["category"] else tr("Sans catégorie")
+            subtitle = tr("{category} · Mis à jour {when}", category=category, when=relative_time(row["updated_at"]))
             self.table.setCellWidget(row_idx, 0, TitleCell(str(row["title"]), subtitle))
             self.table.setCellWidget(
-                row_idx, 1, PillCell(str(row["severity"]), theme.severity_style(str(row["severity"])))
+                row_idx, 1, PillCell(translate_data(str(row["severity"])), theme.severity_style(str(row["severity"])))
             )
             self.table.setCellWidget(
-                row_idx, 2, PillCell(str(row["status"]), theme.status_style(str(row["status"])))
+                row_idx, 2, PillCell(translate_data(str(row["status"])), theme.status_style(str(row["status"])))
             )
             src = int(row["source_count"] or 0)
             if src >= 2:
-                pill = PillCell(f"{src} sources", theme.pill_style("Accent"))
+                pill = PillCell(tr("{n} sources", n=src), theme.pill_style("Accent"))
             elif src == 1:
-                pill = PillCell("1 source", theme.pill_style("Neutre"))
+                pill = PillCell(tr("1 source"), theme.pill_style("Neutre"))
             else:
-                pill = PillCell("Aucune", theme.pill_style("Neutre"))
+                pill = PillCell(tr("Aucune"), theme.pill_style("Neutre"))
             pill.setToolTip(
-                f"{int(row['article_count'] or 0)} article(s) lié(s) depuis {src} source(s) distincte(s)."
+                tr(
+                    "{articles} article(s) lié(s) depuis {sources} source(s) distincte(s).",
+                    articles=int(row["article_count"] or 0),
+                    sources=src,
+                )
             )
             self.table.setCellWidget(row_idx, 3, pill)
             self.table.setCellWidget(
@@ -276,9 +284,9 @@ class IncidentsPage(QWidget):
             if iid == preserve:
                 target_row = row_idx
 
-        count_text = f"{len(rows)} incident(s)"
+        count_text = tr("{n} incident(s)", n=len(rows))
         if len(rows) >= INCIDENT_LIMIT:
-            count_text += " · 500 premiers résultats"
+            count_text += tr(" · 500 premiers résultats")
         self.count_label.setText(count_text)
         if rows:
             if target_row < 0:
@@ -296,14 +304,14 @@ class IncidentsPage(QWidget):
                 or self.tag_combo.currentData() is not None
             )
             if has_filters and self.db.list_incidents(limit=1):
-                self.empty.title_label.setText("Aucun incident ne correspond aux filtres")
-                self.empty.text_label.setText("Modifiez la recherche ou réinitialisez les filtres pour retrouver vos incidents.")
+                self.empty.title_label.setText(tr("Aucun incident ne correspond aux filtres"))
+                self.empty.text_label.setText(tr("Modifiez la recherche ou réinitialisez les filtres pour retrouver vos incidents."))
                 if self.empty.button is not None:
                     self.empty.button.hide()
             else:
-                self.empty.title_label.setText("Aucun incident pour le moment")
+                self.empty.title_label.setText(tr("Aucun incident pour le moment"))
                 self.empty.text_label.setText(
-                    "Créez un incident pour regrouper plusieurs articles et sources autour d'un même événement cyber."
+                    tr("Créez un incident pour regrouper plusieurs articles et sources autour d'un même événement cyber.")
                 )
                 if self.empty.button is not None:
                     self.empty.button.show()
@@ -326,15 +334,21 @@ class IncidentsPage(QWidget):
         width = max(200, self.detail_scroll.viewport().width() - 2)
         self.detail_content.sync_height(width)
 
+    def set_ciso_exporting(self, exporting: bool) -> None:
+        self._ciso_exporting = bool(exporting)
+        if self._detail_ciso_btn is not None:
+            self._detail_ciso_btn.setEnabled(not self._ciso_exporting)
+
     def _render_detail(self) -> None:
         clear_layout(self.detail_layout)
+        self._detail_ciso_btn = None
         self.detail_content.setMinimumHeight(0)
         incident = self.db.get_incident(self._selected_incident_id) if self._selected_incident_id else None
         if incident is None:
             empty = EmptyState(
                 "shield",
-                "Sélectionnez un incident",
-                "Choisissez un incident dans la liste pour consulter les sources liées, les CVE détectées et les suggestions de corrélation.",
+                tr("Sélectionnez un incident"),
+                tr("Choisissez un incident dans la liste pour consulter les sources liées, les CVE détectées et les suggestions de corrélation."),
             )
             self.detail_layout.addWidget(empty, 1)
             self._sync_detail_height()
@@ -349,10 +363,21 @@ class IncidentsPage(QWidget):
         title.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
         title.setStyleSheet(f"color: {theme.TEXT}; font-size: 20px; font-weight: 800;")
         head.addWidget(title, 1)
-        edit_btn = _small_action("Modifier", "edit", theme.TEXT_SOFT, "Modifier les informations de l'incident")
+        export = self.db.get_ciso_export("incident", str(iid))
+        self._detail_ciso_btn = _small_action(
+            tr("CISO Assistant"),
+            "upload",
+            theme.SUCCESS if export is not None else theme.ACCENT,
+            tr("Créer cet incident dans CISO Assistant")
+            + (tr(" (déjà créé : {id})", id=export["remote_id"]) if export is not None else ""),
+        )
+        self._detail_ciso_btn.setEnabled(not self._ciso_exporting)
+        self._detail_ciso_btn.clicked.connect(lambda _=False, i=iid: self.export_ciso_requested.emit(i))
+        head.addWidget(self._detail_ciso_btn, 0, Qt.AlignmentFlag.AlignTop)
+        edit_btn = _small_action(tr("Modifier"), "edit", theme.TEXT_SOFT, tr("Modifier les informations de l'incident"))
         edit_btn.clicked.connect(lambda: self.edit_incident(iid))
         head.addWidget(edit_btn, 0, Qt.AlignmentFlag.AlignTop)
-        delete_btn = icon_button("trash", "Supprimer l'incident", theme.DANGER, "dangerGhost")
+        delete_btn = icon_button("trash", tr("Supprimer l'incident"), theme.DANGER, "dangerGhost")
         delete_btn.clicked.connect(lambda: self.delete_incident(iid))
         head.addWidget(delete_btn, 0, Qt.AlignmentFlag.AlignTop)
         self.detail_layout.addLayout(head)
@@ -360,17 +385,17 @@ class IncidentsPage(QWidget):
         # Badges (pastilles CVE cliquables vers la fiche vulnérabilité)
         badge_box = QWidget()
         badges = FlowLayout(badge_box, margin=0, h_spacing=6, v_spacing=6)
-        badges.addWidget(theme.make_pill(str(incident["severity"]), theme.severity_style(str(incident["severity"]))))
-        badges.addWidget(theme.make_pill(str(incident["status"]), theme.status_style(str(incident["status"]))))
+        badges.addWidget(theme.make_pill(translate_data(str(incident["severity"])), theme.severity_style(str(incident["severity"]))))
+        badges.addWidget(theme.make_pill(translate_data(str(incident["status"])), theme.status_style(str(incident["status"]))))
         source_count = int(incident["source_count"] or 0)
         badges.addWidget(
             theme.make_pill(
-                f"{source_count} source" + ("s" if source_count > 1 else "") + " distincte" + ("s" if source_count > 1 else ""),
+                tr("{n} source(s) distincte(s)", n=source_count),
                 theme.pill_style("Accent" if source_count >= 2 else "Neutre"),
             )
         )
         if incident["category"]:
-            badges.addWidget(theme.make_pill(str(incident["category"]), theme.pill_style("Neutre")))
+            badges.addWidget(theme.make_pill(translate_data(str(incident["category"])), theme.pill_style("Neutre")))
         linked = self.db.get_incident_articles(iid)
         cves = extract_cves(incident["title"], incident["summary"], *[str(a["title"]) + " " + str(a["summary"]) for a in linked])
         for cve in sorted(cves)[:4]:
@@ -379,21 +404,23 @@ class IncidentsPage(QWidget):
             badges.addWidget(cve_btn)
         if len(cves) > 4:
             badges.addWidget(theme.make_pill(f"+{len(cves) - 4} CVE", theme.pill_style("Neutre")))
+        if export is not None:
+            badges.addWidget(theme.make_pill("CISO Assistant ✓", theme.pill_style("OK")))
         self.detail_layout.addWidget(badge_box)
 
         # Tags de l'incident
         tag_row = QHBoxLayout()
         tag_row.setSpacing(8)
-        tag_chips = TagChips(self.db.get_incident_tags(iid), "Aucun tag")
+        tag_chips = TagChips(self.db.get_incident_tags(iid), tr("Aucun tag"))
         tag_row.addWidget(tag_chips, 1)
-        tag_btn = _small_action("Tags", "tag", theme.ACCENT, "Modifier les tags de l'incident")
+        tag_btn = _small_action(tr("Tags"), "tag", theme.ACCENT, tr("Modifier les tags de l'incident"))
         tag_btn.clicked.connect(lambda _=False, i=iid: self.edit_tags(i))
         tag_row.addWidget(tag_btn, 0, Qt.AlignmentFlag.AlignTop)
         self.detail_layout.addLayout(tag_row)
 
         # Synthèse
         summary_text = str(incident["summary"] or "").strip()
-        summary = QLabel(summary_text or "Aucune description renseignée pour cet incident.")
+        summary = QLabel(summary_text or tr("Aucune description renseignée pour cet incident."))
         summary.setWordWrap(True)
         summary.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
         summary.setStyleSheet(
@@ -403,21 +430,47 @@ class IncidentsPage(QWidget):
         self.detail_layout.addWidget(summary)
 
         meta = QLabel(
-            f"Créé le {format_datetime(incident['created_at'])}  ·  Mis à jour {relative_time(incident['updated_at'])}  ·  "
-            f"{len(linked)} article(s) lié(s)"
+            tr(
+                "Créé le {created}  ·  Mis à jour {updated}  ·  {articles} article(s) lié(s)",
+                created=format_datetime(incident["created_at"]),
+                updated=relative_time(incident["updated_at"]),
+                articles=len(linked),
+            )
         )
         meta.setObjectName("CardHint")
         meta.setWordWrap(True)
         self.detail_layout.addWidget(meta)
+        if export is not None:
+            ciso_row = QHBoxLayout()
+            ciso_row.setSpacing(8)
+            ciso_info = QLabel(
+                tr(
+                    "CISO Assistant : créé le {when} · ID {id}",
+                    when=format_datetime(export["created_at"], tr("%d/%m/%Y à %H:%M")),
+                    id=export["remote_id"],
+                )
+            )
+            ciso_info.setObjectName("CardHint")
+            ciso_info.setWordWrap(True)
+            ciso_info.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
+            ciso_row.addWidget(ciso_info, 1)
+            remote_url = str(export["remote_url"] or "")
+            if remote_url:
+                open_ciso = _small_action(
+                    tr("Ouvrir dans CISO Assistant"), "external", theme.ACCENT, tr("Ouvrir la fiche dans CISO Assistant")
+                )
+                open_ciso.clicked.connect(lambda _=False, u=remote_url: self.open_url_requested.emit(u))
+                ciso_row.addWidget(open_ciso, 0, Qt.AlignmentFlag.AlignTop)
+            self.detail_layout.addLayout(ciso_row)
         self.detail_layout.addWidget(self._divider())
 
         # Section sources liées
         section_head = QHBoxLayout()
-        sec_title = QLabel(f"Sources liées ({len(linked)})")
+        sec_title = QLabel(tr("Sources liées ({n})", n=len(linked)))
         sec_title.setObjectName("SectionTitle")
         section_head.addWidget(sec_title)
         section_head.addStretch(1)
-        add_btn = secondary_button("Ajouter des articles", "plus")
+        add_btn = secondary_button(tr("Ajouter des articles"), "plus")
         add_btn.clicked.connect(lambda: self._add_articles(iid))
         section_head.addWidget(add_btn)
         self.detail_layout.addLayout(section_head)
@@ -428,8 +481,10 @@ class IncidentsPage(QWidget):
             hint_layout = QHBoxLayout(hint_frame)
             hint_layout.setContentsMargins(12, 10, 12, 10)
             hint = QLabel(
-                "Aucune source liée pour l'instant. Ajoutez des articles collectés provenant de plusieurs sources "
-                "pour documenter et corroborer cet incident."
+                tr(
+                    "Aucune source liée pour l'instant. Ajoutez des articles collectés provenant de plusieurs sources "
+                    "pour documenter et corroborer cet incident."
+                )
             )
             hint.setObjectName("CardHint")
             hint.setWordWrap(True)
@@ -441,7 +496,7 @@ class IncidentsPage(QWidget):
                 name = str(article["source_name"])
                 if name not in distinct_sources:
                     distinct_sources.append(name)
-            src_line = QLabel("Sources distinctes : " + "  ·  ".join(distinct_sources))
+            src_line = QLabel(tr("Sources distinctes : ") + "  ·  ".join(distinct_sources))
             src_line.setWordWrap(True)
             src_line.setStyleSheet(f"color: {theme.MUTED}; font-size: 12px;")
             self.detail_layout.addWidget(src_line)
@@ -453,16 +508,16 @@ class IncidentsPage(QWidget):
         # Suggestions automatiques
         suggestions = self.db.suggest_articles(iid, limit=6)
         sug_head = QHBoxLayout()
-        sug_title = QLabel(f"Suggestions automatiques ({len(suggestions)})")
+        sug_title = QLabel(tr("Suggestions automatiques ({n})", n=len(suggestions)))
         sug_title.setObjectName("SectionTitle")
         sug_head.addWidget(sug_title)
-        sug_hint = QLabel("CVE & mots-clés")
+        sug_hint = QLabel(tr("CVE & mots-clés"))
         sug_hint.setObjectName("CardHint")
         sug_head.addWidget(sug_hint)
         sug_head.addStretch(1)
         self.detail_layout.addLayout(sug_head)
         if not suggestions:
-            none_label = QLabel("Aucune suggestion pertinente pour le moment.")
+            none_label = QLabel(tr("Aucune suggestion pertinente pour le moment."))
             none_label.setObjectName("CardHint")
             self.detail_layout.addWidget(none_label)
         else:
@@ -495,8 +550,8 @@ class IncidentsPage(QWidget):
         top.addWidget(source_label)
         top.addStretch(1)
         date_value = article["published_at"] or article["fetched_at"]
-        date_prefix = "Publié" if article["published_at"] else "Collecté"
-        date_label = QLabel(f"{date_prefix} le {format_datetime(date_value, '%d/%m/%Y à %H:%M')}")
+        date_prefix = tr("Publié") if article["published_at"] else tr("Collecté")
+        date_label = QLabel(tr("{prefix} le {when}", prefix=date_prefix, when=format_datetime(date_value, tr("%d/%m/%Y à %H:%M"))))
         date_label.setObjectName("CardHint")
         top.addWidget(date_label)
         layout.addLayout(top)
@@ -534,11 +589,11 @@ class IncidentsPage(QWidget):
         actions.setSpacing(4)
         actions.addStretch(1)
         url = str(article["url"])
-        open_btn = _small_action("Ouvrir l'article", "external", theme.ACCENT, "Ouvrir dans le navigateur")
+        open_btn = _small_action(tr("Ouvrir l'article"), "external", theme.ACCENT, tr("Ouvrir dans le navigateur"))
         open_btn.setEnabled(bool(url))
         open_btn.clicked.connect(lambda _=False, u=url: self.open_url_requested.emit(u))
         actions.addWidget(open_btn)
-        unlink_btn = _small_action("Détacher", "unlink", theme.DANGER, "Retirer cet article de l'incident")
+        unlink_btn = _small_action(tr("Détacher"), "unlink", theme.DANGER, tr("Retirer cet article de l'incident"))
         aid = int(article["id"])
         unlink_btn.clicked.connect(lambda _=False, i=incident_id, a=aid: self._unlink_article(i, a))
         actions.addWidget(unlink_btn)
@@ -589,10 +644,10 @@ class IncidentsPage(QWidget):
         reason.setStyleSheet(f"color: {theme.ACCENT_HOVER}; font-size: 12px; font-weight: 600;")
         bottom.addWidget(reason, 1)
         url = str(article["url"])
-        open_btn = icon_button("external", "Ouvrir l'article", theme.MUTED)
+        open_btn = icon_button("external", tr("Ouvrir l'article"), theme.MUTED)
         open_btn.clicked.connect(lambda _=False, u=url: self.open_url_requested.emit(u))
         bottom.addWidget(open_btn)
-        link_btn = secondary_button("Lier", "link")
+        link_btn = secondary_button(tr("Lier"), "link")
         link_btn.setStyleSheet("padding: 5px 12px; font-size: 12px;")
         aid = int(article["id"])
         link_btn.clicked.connect(lambda _=False, i=incident_id, a=aid: self._link_articles(i, [a]))
@@ -614,7 +669,7 @@ class IncidentsPage(QWidget):
             )
             added = self.db.link_articles(incident_id, ids) if ids else 0
         except Exception as exc:  # pragma: no cover - défensif
-            QMessageBox.critical(self, "Erreur", f"Impossible de créer l'incident :\n{exc}")
+            QMessageBox.critical(self, tr("Erreur"), tr("Impossible de créer l'incident :\n{error}", error=exc))
             return None
         if (
             self.search.text().strip()
@@ -634,7 +689,10 @@ class IncidentsPage(QWidget):
         self.refresh(select_id=incident_id)
         self.data_changed.emit()
         self.message.emit(
-            f"Incident créé" + (f" avec {added} article(s) lié(s)." if added else ". Ajoutez des articles pour le documenter.")
+            tr("Incident créé") + (
+                tr(" avec {n} article(s) lié(s).", n=added)
+                if added else tr(". Ajoutez des articles pour le documenter.")
+            )
         )
         return incident_id
 
@@ -654,11 +712,11 @@ class IncidentsPage(QWidget):
                 tag_ids=data.get("tag_ids"),
             )
         except Exception as exc:
-            QMessageBox.critical(self, "Erreur", f"Impossible de modifier l'incident :\n{exc}")
+            QMessageBox.critical(self, tr("Erreur"), tr("Impossible de modifier l'incident :\n{error}", error=exc))
             return
         self.refresh(select_id=incident_id)
         self.data_changed.emit()
-        self.message.emit("Incident mis à jour.")
+        self.message.emit(tr("Incident mis à jour."))
 
     def edit_tags(self, incident_id: int | None) -> None:
         if incident_id is None:
@@ -671,15 +729,15 @@ class IncidentsPage(QWidget):
             self,
             self.db,
             selected_ids=selected,
-            title="Tags de l'incident",
-            subtitle="Cochez les tags à associer à cet incident. Vous pouvez aussi en créer un nouveau.",
+            title=tr("Tags de l'incident"),
+            subtitle=tr("Cochez les tags à associer à cet incident. Vous pouvez aussi en créer un nouveau."),
         )
         if dialog.exec() != QDialog.DialogCode.Accepted:
             return
         self.db.set_incident_tags(incident_id, dialog.selected_ids())
         self.refresh(select_id=incident_id)
         self.data_changed.emit()
-        self.message.emit("Tags de l'incident mis à jour.")
+        self.message.emit(tr("Tags de l'incident mis à jour."))
 
     def delete_incident(self, incident_id: int | None) -> None:
         if incident_id is None:
@@ -690,9 +748,13 @@ class IncidentsPage(QWidget):
         count = int(incident["article_count"] or 0)
         answer = QMessageBox.question(
             self,
-            "Supprimer l'incident",
-            f"Supprimer définitivement l'incident « {truncate(str(incident['title']), 70)} » ?\n"
-            f"Les {count} article(s) lié(s) ne seront pas supprimés, seul le regroupement sera retiré.",
+            tr("Supprimer l'incident"),
+            tr(
+                "Supprimer définitivement l'incident « {title} » ?\n"
+                "Les {n} article(s) lié(s) ne seront pas supprimés, seul le regroupement sera retiré.",
+                title=truncate(str(incident["title"]), 70),
+                n=count,
+            ),
             QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.Cancel,
             QMessageBox.StandardButton.Cancel,
         )
@@ -702,7 +764,7 @@ class IncidentsPage(QWidget):
         self._selected_incident_id = None
         self.refresh(select_id=None)
         self.data_changed.emit()
-        self.message.emit("Incident supprimé.")
+        self.message.emit(tr("Incident supprimé."))
 
     def _add_articles(self, incident_id: int) -> None:
         dialog = ArticlePickerDialog(self, self.db, incident_id)
@@ -715,24 +777,24 @@ class IncidentsPage(QWidget):
         self.refresh(select_id=incident_id)
         if added:
             self.data_changed.emit()
-            self.message.emit(f"{added} article(s) lié(s) à l'incident.")
+            self.message.emit(tr("{n} article(s) lié(s) à l'incident.", n=added))
         else:
-            self.message.emit("Les articles sélectionnés étaient déjà liés.")
+            self.message.emit(tr("Les articles sélectionnés étaient déjà liés."))
 
     def _link_articles(self, incident_id: int, article_ids: list[int]) -> None:
         added = self.db.link_articles(incident_id, article_ids)
         self.refresh(select_id=incident_id)
         if added:
             self.data_changed.emit()
-            self.message.emit(f"Article lié à l'incident ({added} ajout).")
+            self.message.emit(tr("Article lié à l'incident ({n} ajout).", n=added))
         else:
-            self.message.emit("Cet article était déjà lié.")
+            self.message.emit(tr("Cet article était déjà lié."))
 
     def _unlink_article(self, incident_id: int, article_id: int) -> None:
         if self.db.unlink_article(incident_id, article_id):
             self.refresh(select_id=incident_id)
             self.data_changed.emit()
-            self.message.emit("Article détaché de l'incident.")
+            self.message.emit(tr("Article détaché de l'incident."))
 
     def select_incident(self, incident_id: int) -> None:
         self.refresh(select_id=int(incident_id))

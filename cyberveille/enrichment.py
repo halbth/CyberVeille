@@ -6,6 +6,7 @@ from typing import Any, Mapping
 
 import requests
 
+from .i18n import tr
 from .textutil import CVE_RE
 
 NVD_API_URL = "https://services.nvd.nist.gov/rest/json/cves/2.0"
@@ -121,7 +122,7 @@ def _format_cpe_match(match: Mapping[str, Any]) -> str:
 def parse_nvd_payload(payload: Any, cve_hint: str = "") -> dict[str, Any] | None:
     """Transforme une réponse JSON de l'API NVD en fiche normalisée."""
     if not isinstance(payload, Mapping):
-        raise EnrichmentError("Réponse invalide de la NVD (JSON inattendu).")
+        raise EnrichmentError(tr("Réponse invalide de la NVD (JSON inattendu)."))
     entries = payload.get("vulnerabilities")
     if not isinstance(entries, list) or not entries:
         return None
@@ -131,7 +132,7 @@ def parse_nvd_payload(payload: Any, cve_hint: str = "") -> dict[str, Any] | None
     cve_obj = first["cve"]
     cve_id = str(cve_obj.get("id") or cve_hint or "").strip().upper()
     if not cve_id or not CVE_RE.fullmatch(cve_id):
-        raise EnrichmentError("Identifiant CVE absent ou invalide dans la réponse NVD.")
+        raise EnrichmentError(tr("Identifiant CVE absent ou invalide dans la réponse NVD."))
 
     descriptions = cve_obj.get("descriptions")
     description = ""
@@ -219,7 +220,7 @@ def fetch_cve(
     """Interroge la NVD pour une CVE. Renvoie None si la CVE est inconnue (404)."""
     cve_id = str(cve or "").strip().upper()
     if not CVE_RE.fullmatch(cve_id):
-        raise EnrichmentError("Identifiant CVE invalide.")
+        raise EnrichmentError(tr("Identifiant CVE invalide."))
     headers = {
         "User-Agent": user_agent or "CyberVeille/1.0.2",
         "Accept": "application/json",
@@ -235,25 +236,28 @@ def fetch_cve(
             allow_redirects=True,
         )
     except requests.exceptions.Timeout as exc:
-        raise EnrichmentError(f"Délai d'attente dépassé ({timeout:g} s) : la NVD ne répond pas.") from exc
+        raise EnrichmentError(tr("Délai d'attente dépassé ({timeout} s) : la NVD ne répond pas.", timeout=f"{timeout:g}")) from exc
     except requests.exceptions.SSLError as exc:
-        raise EnrichmentError("Erreur SSL/TLS lors de la connexion à la NVD.") from exc
+        raise EnrichmentError(tr("Erreur SSL/TLS lors de la connexion à la NVD.")) from exc
     except requests.exceptions.ConnectionError as exc:
-        raise EnrichmentError("Impossible de joindre la NVD (connexion refusée ou réseau indisponible).") from exc
+        raise EnrichmentError(tr("Impossible de joindre la NVD (connexion refusée ou réseau indisponible).")) from exc
     except requests.exceptions.RequestException as exc:
-        raise EnrichmentError(f"Erreur réseau lors de l'enrichissement : {exc}") from exc
+        raise EnrichmentError(tr("Erreur réseau lors de l'enrichissement : {error}", error=exc)) from exc
 
     if response.status_code == 404:
         return None
     if response.status_code in (401, 403, 429):
         raise EnrichmentError(
-            f"La NVD limite les requêtes (HTTP {response.status_code}). Réessayez plus tard "
-            "ou renseignez une clé API NVD dans les paramètres."
+            tr(
+                "La NVD limite les requêtes (HTTP {status}). Réessayez plus tard "
+                "ou renseignez une clé API NVD dans les paramètres.",
+                status=response.status_code,
+            )
         )
     if response.status_code >= 400:
-        raise EnrichmentError(f"La NVD a répondu avec l'erreur HTTP {response.status_code}.")
+        raise EnrichmentError(tr("La NVD a répondu avec l'erreur HTTP {status}.", status=response.status_code))
     try:
         payload = response.json()
     except ValueError as exc:
-        raise EnrichmentError("Réponse invalide de la NVD (JSON illisible).") from exc
+        raise EnrichmentError(tr("Réponse invalide de la NVD (JSON illisible).")) from exc
     return parse_nvd_payload(payload, cve_id)

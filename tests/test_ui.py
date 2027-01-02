@@ -27,6 +27,7 @@ def window(qapp, tmp_path):
     yield win, database
     win._scheduler.stop()
     win._auto_enrich_timer.stop()
+    win._sync_timer.stop()
     if win._enrich_worker is not None and win._enrich_worker.isRunning():
         win._enrich_worker.requestInterruption()
         win._enrich_worker.wait(2000)
@@ -185,6 +186,66 @@ def test_creation_incident_et_suppression_via_page(window, qapp, monkeypatch):
     monkeypatch.setattr(QMessageBox, "question", lambda *a, **k: QMessageBox.StandardButton.Yes)
     page.delete_incident(new_id)
     assert db.get_incident(new_id) is None
+    win.close()
+
+
+def test_nouvel_incident_depuis_veille_reprend_le_titre_de_l_article(window, qapp, monkeypatch):
+    from PySide6.QtWidgets import QDialog
+
+    from cyberveille.ui.main_window import NAV_ARTICLES
+
+    win, db = window
+    seed_demo_data(db)
+    win._refresh_all_pages()
+    win.navigate(NAV_ARTICLES)
+    page = win.articles_page
+    assert page.table.rowCount() > 1
+
+    captured: list[dict] = []
+
+    class _FakeDialog:
+        def __init__(self, *args, **kwargs):
+            captured.append(dict(kwargs))
+            self.kwargs = dict(kwargs)
+
+        def exec(self):
+            return QDialog.DialogCode.Accepted
+
+        def result_data(self):
+            return {
+                "title": self.kwargs.get("initial_title", ""),
+                "summary": self.kwargs.get("initial_summary", ""),
+                "severity": "Moyenne",
+                "status": "Nouveau",
+                "category": "",
+            }
+
+    monkeypatch.setattr("cyberveille.ui.main_window.IncidentDialog", _FakeDialog)
+
+    # Bouton « Nouvel incident » en haut de la Veille : reprend l'article sélectionné.
+    page.table.selectRow(0)
+    qapp.processEvents()
+    selected_id = page.selected_ids()[0]
+    article = db.get_article(selected_id)
+    page.new_incident_btn.click()
+    qapp.processEvents()
+    assert captured[-1]["initial_title"] == str(article["title"])
+    assert captured[-1]["initial_summary"] == str(article["summary"])
+    assert captured[-1]["preselected_count"] == 1
+    created = db.list_incidents(search=str(article["title"]), limit=5)
+    incident = next(row for row in created if row["title"] == str(article["title"]))
+    assert [int(a["id"]) for a in db.get_incident_articles(int(incident["id"]))] == [selected_id]
+
+    # Bouton « Créer un incident avec la sélection » : même comportement.
+    win.navigate(NAV_ARTICLES)
+    page.table.selectRow(1)
+    qapp.processEvents()
+    second_id = page.selected_ids()[0]
+    second_article = db.get_article(second_id)
+    page.create_btn.click()
+    qapp.processEvents()
+    assert captured[-1]["initial_title"] == str(second_article["title"])
+    assert captured[-1]["preselected_count"] == 1
     win.close()
 
 
@@ -902,3 +963,293 @@ def test_enrichissement_cve_depuis_ui_et_automatique(window, qapp):
         except Exception:
             pass
     win.close()
+
+
+def test_vulnerabilite_non_applicable_depuis_ui(window, qapp, monkeypatch):
+    from PySide6.QtWidgets import QDialog
+
+    from cyberveille.ui.dialogs import NotApplicableDialog
+    from cyberveille.ui.main_window import NAV_VULNERABILITIES
+    import cyberveille.ui.vulnerabilities_page as vuln_page_module
+
+    win, db = window
+    win._auto_enrich_timer.stop()
+    seed_demo_data(db)
+    win._refresh_all_pages()
+    win.navigate(NAV_VULNERABILITIES)
+    qapp.processEvents()
+    page = win.vulnerabilities_page
+    page.select_cve("CVE-2026-19876")
+    qapp.processEvents()
+    assert page.table.rowCount() == 3
+    assert page._detail_na_btn is not None
+    assert page._detail_na_clear_btn is None
+
+    # Dialogue réel : motif facultatif, présence du composant et motifs courants.
+    dialog = NotApplicableDialog(page, "CVE-2026-19876")
+    try:
+        assert dialog.reason() == ""
+        assert dialog.component_present() == ""
+        assert dialog.presence_buttons[""].isChecked() is True
+        dialog.presence_buttons["absent"].setChecked(True)
+        assert dialog.component_present() == "absent"
+        dialog.preset_buttons[0].click()
+        assert dialog.reason() == "Composant absent du parc"
+        dialog.preset_buttons[0].click()
+        assert dialog.reason() == "Composant absent du parc"
+        dialog.preset_buttons[1].click()
+        assert "Version vulnérable non déployée" in dialog.reason()
+        dialog.reason_edit.setPlainText("Composant absent du parc")
+    finally:
+        dialog.close()
+
+    class _StubNotApplicableDialog:
+        last = None
+
+        def __init__(self, parent, cve, reason="", component_present="", editing=False):
+            type(self).last = {
+                "cve": cve,
+                "reason": reason,
+                "component_present": component_present,
+                "editing": editing,
+            }
+
+        def exec(self):
+            return QDialog.DialogCode.Accepted
+
+        def reason(self):
+            return "Composant absent du parc"
+
+        def component_present(self):
+            return "absent"
+
+    monkeypatch.setattr(vuln_page_module, "NotApplicableDialog", _StubNotApplicableDialog)
+
+    # Marquage depuis le bouton de la fiche
+    page._detail_na_btn.click()
+    qapp.processEvents()
+    row = db.get_vulnerability("CVE-2026-19876")
+    assert row["not_applicable"] == 1
+    assert row["not_applicable_reason"] == "Composant absent du parc"
+    assert row["component_present"] == "absent"
+    assert row["not_applicable_at"]
+    assert "non applicable" in win.status_label.text().lower()
+    assert page._detail_na_btn is None
+    assert page._detail_na_edit_btn is not None and page._detail_na_clear_btn is not None
+    assert "1 non applicable(s)" in page.count_label.text()
+    labels = [label.text() for label in page.detail_content.findChildren(type(page.count_label))]
+    assert any("Composant vulnérable absent" in text for text in labels)
+    assert any("Composant absent du parc" in text for text in labels)
+    assert page.table.cellWidget(
+        page.table.currentRow(), 0
+    ).subtitle_label.fullText().startswith("Non applicable")
+
+    # Modification via le bouton Modifier (dialogue prérempli en mode édition)
+    page._detail_na_edit_btn.click()
+    qapp.processEvents()
+    assert _StubNotApplicableDialog.last["editing"] is True
+    assert _StubNotApplicableDialog.last["reason"] == "Composant absent du parc"
+    assert _StubNotApplicableDialog.last["component_present"] == "absent"
+
+    # Filtre « Non applicables »
+    page.applicability_combo.setCurrentIndex(page.applicability_combo.findData("not_applicable"))
+    qapp.processEvents()
+    assert page.table.rowCount() == 1
+    assert page._selected_cve == "CVE-2026-19876"
+    page.applicability_combo.setCurrentIndex(page.applicability_combo.findData("applicable"))
+    qapp.processEvents()
+    assert page.table.rowCount() == 2
+    assert page._selected_cve == "CVE-2026-21894"
+    page.select_cve("CVE-2026-19876")
+    qapp.processEvents()
+
+    # Rétablissement applicable depuis la fiche
+    assert page._detail_na_clear_btn is not None
+    page._detail_na_clear_btn.click()
+    qapp.processEvents()
+    row = db.get_vulnerability("CVE-2026-19876")
+    assert row["not_applicable"] == 0
+    assert row["not_applicable_reason"] == ""
+    assert row["component_present"] == "" and row["not_applicable_at"] is None
+    assert page._detail_na_btn is not None
+    assert "non applicable(s)" not in page.count_label.text()
+    assert page.applicability_combo.currentIndex() == 0
+    assert page.table.rowCount() == 3
+    win.close()
+
+
+# ------------------------------------------------------------------ multilinguisme
+def test_selecteur_langue_en_haut_a_droite_et_bascule_anglais(window, qapp):
+    from cyberveille import i18n
+    from cyberveille.ui.main_window import NAV_INCIDENTS
+
+    win, db = window
+    try:
+        combo = win.language_combo
+        assert [combo.itemData(i) for i in range(combo.count())] == ["fr", "en"]
+        assert combo.currentData() == "fr"
+        assert win.windowTitle() == "CyberVeille — Veille cyber"
+        assert win.nav_buttons[0].text() == "Tableau de bord"
+        assert i18n.get_language() == "fr"
+
+        # Le sélecteur est bien placé en haut à droite de la fenêtre.
+        assert combo.isVisible()
+        top_left = combo.mapTo(win, combo.rect().topLeft())
+        assert top_left.x() > win.width() * 0.7
+        assert top_left.y() < 120
+        assert win.language_label.text() == "Langue"
+
+        # Bascule vers l'anglais avec reconstruction complète de l'interface.
+        win.language_combo.setCurrentIndex(combo.findData("en"))
+        qapp.processEvents()
+        assert i18n.get_language() == "en"
+        assert db.get_setting("language") == "en"
+        assert win.windowTitle() == "CyberVeille — Cyber watch"
+        assert win.language_combo is not combo
+        assert win.language_combo.currentData() == "en"
+        assert [b.text() for b in win.nav_buttons] == [
+            "Dashboard",
+            "Collected feed",
+            "Incidents",
+            "Vulnerabilities",
+            "Sources",
+            "KPI metrics",
+            "Tags & labels",
+            "Settings",
+        ]
+        assert win.language_label.text() == "Language"
+        assert win.sidebar_collect_btn.text() == "Collect now"
+        new_top_left = win.language_combo.mapTo(win, win.language_combo.rect().topLeft())
+        assert new_top_left.x() > win.width() * 0.7
+        assert new_top_left.y() < 120
+
+        # La page active et la sélection sont conservées après reconstruction.
+        seed_demo_data(db)
+        win._refresh_all_pages()
+        win.navigate(NAV_INCIDENTS)
+        qapp.processEvents()
+        selected = win.incidents_page._selected_incident_id
+        previous_page = win.incidents_page
+        assert selected is not None
+
+        win.language_combo.setCurrentIndex(win.language_combo.findData("fr"))
+        qapp.processEvents()
+        assert i18n.get_language() == "fr"
+        assert win.stack.currentIndex() == NAV_INCIDENTS
+        assert win.incidents_page is not previous_page
+        assert win.incidents_page._selected_incident_id == selected
+        assert win.nav_buttons[0].text() == "Tableau de bord"
+        # Les signaux sont reconnectés sur les nouveaux widgets.
+        win.incidents_page.message.emit("message-test")
+        assert win.status_label.text() == "message-test"
+    finally:
+        i18n.set_language("fr")
+
+
+def test_langue_persistee_et_combos_metier_en_anglais(window, qapp):
+    from cyberveille import i18n
+    from cyberveille.ui.main_window import MainWindow
+
+    win, db = window
+    try:
+        win.language_combo.setCurrentIndex(win.language_combo.findData("en"))
+        qapp.processEvents()
+        assert i18n.get_language() == "en"
+
+        # Les données métier restent stockées en français même si l'affichage est anglais.
+        seed_demo_data(db)
+        win._refresh_all_pages()
+        win.navigate(2)
+        qapp.processEvents()
+        severity = win.incidents_page.severity_combo
+        critical = severity.findData("Critique")
+        assert critical >= 0
+        assert severity.itemText(critical) == "Critical"
+        assert severity.findText("Toutes les gravités") == -1
+        assert win.incidents_page.status_combo.findText("Tous les statuts") == -1
+
+        # Les dialogues affichent l'anglais et renvoient vers les valeurs françaises.
+        from cyberveille.ui.dialogs import IncidentDialog, NotApplicableDialog, SourceDialog
+
+        dialog = IncidentDialog(win, preselected_count=0, db=db)
+        assert dialog.windowTitle() == "New incident"
+        dialog.title_edit.setText("Test incident")
+        dialog.severity_combo.setCurrentIndex(dialog.severity_combo.findData("Critique"))
+        dialog.status_combo.setCurrentIndex(dialog.status_combo.findData("Clos"))
+        category_index = dialog.category_combo.findText("Ransomware")
+        assert category_index >= 0
+        dialog.category_combo.setCurrentIndex(category_index)
+        assert dialog.severity_combo.currentText() == "Critical"
+        assert dialog.status_combo.currentText() == "Closed"
+        data = dialog.result_data()
+        assert data["severity"] == "Critique"
+        assert data["status"] == "Clos"
+        assert data["category"] == "Rançongiciel"
+        dialog.deleteLater()
+
+        source_dialog = SourceDialog(win, db)
+        assert source_dialog.windowTitle() == "Add a monitoring source"
+        source_dialog.template_combo.setCurrentIndex(1)
+        qapp.processEvents()
+        assert source_dialog.category_combo.currentText() == "News"
+        source_data = source_dialog._current_data()
+        assert source_data["category"] == "Actualités"
+        source_dialog.deleteLater()
+
+        na_dialog = NotApplicableDialog(win, "CVE-2026-21894")
+        assert na_dialog.windowTitle() == "Mark the vulnerability as not applicable"
+        assert na_dialog.presence_buttons["absent"].text() == "Component absent"
+        assert na_dialog._confirm.text() == "Mark not applicable"
+        na_dialog.deleteLater()
+
+        # Persistance : une nouvelle fenêtre sur la même base reste en anglais.
+        win.close()
+        db2 = Database(db.path)
+        reopened = MainWindow(db2)
+        try:
+            assert reopened.language_combo.currentData() == "en"
+            assert reopened.windowTitle() == "CyberVeille — Cyber watch"
+            assert reopened.nav_buttons[0].text() == "Dashboard"
+        finally:
+            reopened._scheduler.stop()
+            reopened._auto_enrich_timer.stop()
+            reopened._sync_timer.stop()
+            reopened.hide()
+            reopened.deleteLater()
+            qapp.processEvents()
+            db2.close()
+    finally:
+        i18n.set_language("fr")
+
+
+# ------------------------------------------------------------------ multi-instances
+def test_rafraichissement_automatique_depuis_une_autre_instance(window, qapp):
+    win, db = window
+    win._auto_enrich_timer.stop()
+    seed_demo_data(db)
+    win._refresh_all_pages()
+    win.navigate(2)  # Incidents
+    qapp.processEvents()
+    before = win.incidents_page.table.rowCount()
+    assert before == 5
+    assert win.sidebar_db_label.text().startswith("3 source(s)")
+
+    # Une seconde instance (autre connexion au même fichier) crée un incident et un article.
+    other = Database(db.path)
+    try:
+        other.add_incident("Créé ailleurs", "Depuis la seconde instance", "Critique", "Nouveau", "Intrusion")
+        # Le jeton data_version a changé : la fenêtre se met à jour au prochain contrôle.
+        win._check_external_changes()
+        qapp.processEvents()
+        assert win.incidents_page.table.rowCount() == before + 1
+        from PySide6.QtWidgets import QLabel
+
+        cell = win.incidents_page.table.cellWidget(0, 0)
+        assert any("Créé ailleurs" in lbl.text() for lbl in cell.findChildren(QLabel))
+        assert "autre instance" in win.status_label.text()
+        # Un second appel sans nouvelle écriture ne déclenche rien.
+        win.show_status("État stable", "normal")
+        win._check_external_changes()
+        assert win.status_label.text() == "État stable"
+    finally:
+        other.close()

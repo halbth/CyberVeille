@@ -201,6 +201,10 @@ def build_stylesheet(family: str) -> str:
     QCheckBox::indicator {{ width: 17px; height: 17px; border-radius: 5px; border: 1px solid #3A506F; background: #0C1626; }}
     QCheckBox::indicator:hover {{ border-color: {ACCENT}; }}
     QCheckBox::indicator:checked {{ background: {ACCENT}; border-color: {ACCENT}; image: url("{check}"); }}
+    QRadioButton {{ spacing: 8px; color: {TEXT_SOFT}; padding: 2px 0; }}
+    QRadioButton::indicator {{ width: 16px; height: 16px; border-radius: 8px; border: 1px solid #3A506F; background: #0C1626; }}
+    QRadioButton::indicator:hover {{ border-color: {ACCENT}; }}
+    QRadioButton::indicator:checked {{ background: {ACCENT}; border: 4px solid #0C1626; }}
 
     /* Tableaux */
     QTableWidget, QTableView {{

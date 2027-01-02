@@ -5,6 +5,8 @@ from __future__ import annotations
 from datetime import datetime, timezone
 from typing import Iterable
 
+from .i18n import tr
+
 
 def utc_now() -> datetime:
     return datetime.now(timezone.utc)
@@ -49,15 +51,15 @@ def relative_time(value: str | None) -> str:
         return "—"
     delta = (utc_now() - dt).total_seconds()
     if delta < 60:
-        return "à l'instant"
+        return tr("à l'instant")
     if delta < 3600:
-        return f"il y a {int(delta // 60)} min"
+        return tr("il y a {n} min", n=int(delta // 60))
     if delta < 86400:
-        return f"il y a {int(delta // 3600)} h"
+        return tr("il y a {n} h", n=int(delta // 3600))
     if delta < 172800:
-        return "hier"
+        return tr("hier")
     if delta < 30 * 86400:
-        return f"il y a {int(delta // 86400)} j"
+        return tr("il y a {n} j", n=int(delta // 86400))
     return dt.astimezone().strftime("%d/%m/%Y")
 
 

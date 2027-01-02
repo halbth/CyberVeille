@@ -24,6 +24,7 @@ from PySide6.QtWidgets import (
 )
 
 from ..database import Database
+from ..i18n import tr
 from ..utils import format_datetime, relative_time, truncate
 from . import theme
 from .dialogs import TagPickerDialog
@@ -84,7 +85,7 @@ class _ArticleCell(QWidget):
 
 class ArticlesPage(QWidget):
     collect_requested = Signal()
-    new_incident_requested = Signal()
+    new_incident_requested = Signal(list)
     create_from_selection_requested = Signal(list)
     link_to_incident_requested = Signal(list)
     open_url_requested = Signal(str)
@@ -105,17 +106,19 @@ class ArticlesPage(QWidget):
         root.setSpacing(14)
 
         self.header = PageHeader(
-            "Veille collectée",
-            "Articles bruts issus de vos sources RSS et HTML. Sélectionnez-les pour les relier à un incident.",
+            tr("Veille collectée"),
+            tr("Articles bruts issus de vos sources RSS et HTML. Sélectionnez-les pour les relier à un incident."),
         )
-        self.new_incident_btn = primary_button("Nouvel incident", "plus")
-        self.new_incident_btn.clicked.connect(self.new_incident_requested)
+        self.new_incident_btn = primary_button(tr("Nouvel incident"), "plus")
+        self.new_incident_btn.clicked.connect(
+            lambda: self.new_incident_requested.emit(self._selected_ids())
+        )
         self.header.add_action(self.new_incident_btn)
         root.addWidget(self.header)
 
         filters = QHBoxLayout()
         filters.setSpacing(8)
-        self.search = SearchInput("Rechercher dans les titres, résumés, sources, CVE…")
+        self.search = SearchInput(tr("Rechercher dans les titres, résumés, sources, CVE…"))
         self.search.setMinimumWidth(300)
         self.search.textChanged.connect(lambda _: self._debounce.start())
         filters.addWidget(self.search, 1)
@@ -124,15 +127,15 @@ class ArticlesPage(QWidget):
         self.source_combo.currentIndexChanged.connect(self._load_articles)
         filters.addWidget(self.source_combo)
         self.link_combo = QComboBox()
-        self.link_combo.addItem("Tous les articles", "all")
-        self.link_combo.addItem("Non associés", "unlinked")
-        self.link_combo.addItem("Associés à un incident", "linked")
+        self.link_combo.addItem(tr("Tous les articles"), "all")
+        self.link_combo.addItem(tr("Non associés"), "unlinked")
+        self.link_combo.addItem(tr("Associés à un incident"), "linked")
         self.link_combo.setMinimumWidth(180)
         self.link_combo.currentIndexChanged.connect(self._load_articles)
         filters.addWidget(self.link_combo)
         self.tag_combo = QComboBox()
         self.tag_combo.setMinimumWidth(150)
-        self.tag_combo.setToolTip("Filtrer les articles par tag")
+        self.tag_combo.setToolTip(tr("Filtrer les articles par tag"))
         self.tag_combo.currentIndexChanged.connect(self._load_articles)
         filters.addWidget(self.tag_combo)
         self.count_label = QLabel("")
@@ -145,18 +148,18 @@ class ArticlesPage(QWidget):
         bar = QHBoxLayout(self.selection_bar)
         bar.setContentsMargins(12, 8, 10, 8)
         bar.setSpacing(8)
-        self.selection_label = QLabel("Sélectionnez un ou plusieurs articles pour les relier à un incident.")
+        self.selection_label = QLabel(tr("Sélectionnez un ou plusieurs articles pour les relier à un incident."))
         self.selection_label.setStyleSheet(f"color: {theme.MUTED}; font-size: 12px;")
         bar.addWidget(self.selection_label, 1)
-        self.tags_btn = secondary_button("Tags…", "tag")
-        self.tags_btn.setToolTip("Définir les tags des articles sélectionnés")
+        self.tags_btn = secondary_button(tr("Tags…"), "tag")
+        self.tags_btn.setToolTip(tr("Définir les tags des articles sélectionnés"))
         self.tags_btn.clicked.connect(lambda: self._edit_tags())
         bar.addWidget(self.tags_btn)
-        self.open_btn = ghost_button("Ouvrir le lien", "external")
+        self.open_btn = ghost_button(tr("Ouvrir le lien"), "external")
         self.open_btn.clicked.connect(self._open_selected)
-        self.assign_btn = secondary_button("Associer à un incident", "link")
+        self.assign_btn = secondary_button(tr("Associer à un incident"), "link")
         self.assign_btn.clicked.connect(self._assign_selected)
-        self.create_btn = secondary_button("Créer un incident avec la sélection", "plus")
+        self.create_btn = secondary_button(tr("Créer un incident avec la sélection"), "plus")
         self.create_btn.clicked.connect(self._create_from_selection)
         bar.addWidget(self.open_btn)
         bar.addWidget(self.assign_btn)
@@ -172,7 +175,7 @@ class ArticlesPage(QWidget):
         card_layout.addWidget(self.stack)
 
         self.table = QTableWidget(0, 5)
-        self.table.setHorizontalHeaderLabels(["Article", "Source", "Tags", "Publication", "Incidents"])
+        self.table.setHorizontalHeaderLabels([tr("Article"), tr("Source"), tr("Tags"), tr("Publication"), tr("Incidents")])
         self.table.verticalHeader().setVisible(False)
         self.table.verticalHeader().setDefaultSectionSize(64)
         self.table.horizontalHeader().setFixedHeight(40)
@@ -195,9 +198,9 @@ class ArticlesPage(QWidget):
 
         self.empty = EmptyState(
             "newspaper",
-            "Aucun article pour le moment",
-            "Ajoutez une source RSS ou HTML, puis lancez une collecte pour alimenter votre veille.",
-            "Collecter maintenant",
+            tr("Aucun article pour le moment"),
+            tr("Ajoutez une source RSS ou HTML, puis lancez une collecte pour alimenter votre veille."),
+            tr("Collecter maintenant"),
         )
         if self.empty.button is not None:
             self.empty.button.clicked.connect(self.collect_requested)
@@ -212,7 +215,7 @@ class ArticlesPage(QWidget):
         previous = self.source_combo.currentData()
         self.source_combo.blockSignals(True)
         self.source_combo.clear()
-        self.source_combo.addItem("Toutes les sources", None)
+        self.source_combo.addItem(tr("Toutes les sources"), None)
         for row in self.db.list_sources():
             self.source_combo.addItem(str(row["name"]), int(row["id"]))
         idx = self.source_combo.findData(previous)
@@ -223,8 +226,8 @@ class ArticlesPage(QWidget):
         previous = self.tag_combo.currentData()
         self.tag_combo.blockSignals(True)
         self.tag_combo.clear()
-        self.tag_combo.addItem("Tous les tags", None)
-        self.tag_combo.addItem("Sans tag", "none")
+        self.tag_combo.addItem(tr("Tous les tags"), None)
+        self.tag_combo.addItem(tr("Sans tag"), "none")
         for row in self.db.list_tags():
             self.tag_combo.addItem(theme.tag_name(str(row["name"])), int(row["id"]))
         if previous is not None:
@@ -277,28 +280,28 @@ class ArticlesPage(QWidget):
                 self.table.setItem(row_idx, col, filler)
 
             summary = str(row["summary"] or "")
-            subtitle = truncate(summary, 120) if summary else "Aucun résumé fourni par la source"
+            subtitle = truncate(summary, 120) if summary else tr("Aucun résumé fourni par la source")
             article_cell = _ArticleCell(str(row["title"]), subtitle, cves_map.get(aid, []))
             article_cell.cve_clicked.connect(lambda cve: self.open_vulnerability_requested.emit(cve))
             self.table.setCellWidget(row_idx, 0, article_cell)
             self.table.setCellWidget(
-                row_idx, 1, TitleCell(str(row["source_name"]), str(row["source_category"] or "Source de veille"))
+                row_idx, 1, TitleCell(str(row["source_name"]), tr(str(row["source_category"] or "Source de veille")))
             )
             self.table.setCellWidget(row_idx, 2, TagsCell(tags_map.get(aid, []), max_pills=1))
             when = row["published_at"] or row["fetched_at"]
-            date_label = format_datetime(when, "%d/%m/%Y") if row["published_at"] else "Collecté"
+            date_label = format_datetime(when, "%d/%m/%Y") if row["published_at"] else tr("Collecté")
             self.table.setCellWidget(row_idx, 3, TitleCell(date_label, relative_time(when)))
 
             count = int(row["incident_count"] or 0)
             if count > 0:
                 pill = PillCell(
-                    f"{count} incident" + ("s" if count > 1 else ""),
+                    tr("{n} incident(s)", n=count),
                     theme.pill_style("Accent"),
                 )
                 pill.setToolTip(str(row["incident_titles"] or ""))
             else:
-                pill = PillCell("Non associé", theme.pill_style("Neutre"))
-                pill.setToolTip("Cet article n'est lié à aucun incident.")
+                pill = PillCell(tr("Non associé"), theme.pill_style("Neutre"))
+                pill.setToolTip(tr("Cet article n'est lié à aucun incident."))
             self.table.setCellWidget(row_idx, 4, pill)
 
         # Restaure la sélection
@@ -313,9 +316,9 @@ class ArticlesPage(QWidget):
                     )
         self.table.blockSignals(False)
 
-        count_text = f"{len(rows)} article(s)"
+        count_text = tr("{n} article(s)", n=len(rows))
         if len(rows) >= ARTICLE_LIMIT:
-            count_text += " · 500 premiers résultats, affinez la recherche"
+            count_text += tr(" · 500 premiers résultats, affinez la recherche")
         self.count_label.setText(count_text)
         if rows:
             self.stack.setCurrentWidget(self.table)
@@ -327,14 +330,14 @@ class ArticlesPage(QWidget):
                 or self.tag_combo.currentData() is not None
             )
             if has_filters and not self.db.is_empty():
-                self.empty.title_label.setText("Aucun article ne correspond aux filtres")
-                self.empty.text_label.setText("Modifiez ou effacez la recherche et les filtres pour afficher davantage d'articles.")
+                self.empty.title_label.setText(tr("Aucun article ne correspond aux filtres"))
+                self.empty.text_label.setText(tr("Modifiez ou effacez la recherche et les filtres pour afficher davantage d'articles."))
                 if self.empty.button is not None:
                     self.empty.button.hide()
             else:
-                self.empty.title_label.setText("Aucun article pour le moment")
+                self.empty.title_label.setText(tr("Aucun article pour le moment"))
                 self.empty.text_label.setText(
-                    "Ajoutez une source RSS ou HTML, puis lancez une collecte pour alimenter votre veille."
+                    tr("Ajoutez une source RSS ou HTML, puis lancez une collecte pour alimenter votre veille.")
                 )
                 if self.empty.button is not None:
                     self.empty.button.show()
@@ -363,6 +366,10 @@ class ArticlesPage(QWidget):
         item = self.table.item(row, 0)
         return int(item.data(Qt.ItemDataRole.UserRole)) if item is not None else None
 
+    def selected_ids(self) -> list[int]:
+        """Identifiants des articles sélectionnés (ordre d'affichage)."""
+        return self._selected_ids()
+
     def _selected_ids(self) -> list[int]:
         ids: list[int] = []
         for index in self.table.selectionModel().selectedRows():
@@ -390,10 +397,10 @@ class ArticlesPage(QWidget):
         self.assign_btn.setEnabled(count > 0)
         self.create_btn.setEnabled(count > 0)
         if count == 0:
-            self.selection_label.setText("Sélectionnez un ou plusieurs articles pour les relier à un incident.")
+            self.selection_label.setText(tr("Sélectionnez un ou plusieurs articles pour les relier à un incident."))
             self.selection_label.setStyleSheet(f"color: {theme.MUTED}; font-size: 12px;")
         else:
-            self.selection_label.setText(f"{count} article(s) sélectionné(s)")
+            self.selection_label.setText(tr("{n} article(s) sélectionné(s)", n=count))
             self.selection_label.setStyleSheet(f"color: {theme.ACCENT_HOVER}; font-size: 12px; font-weight: 700;")
 
     # ------------------------------------------------------------- actions
@@ -422,11 +429,11 @@ class ArticlesPage(QWidget):
             current = {int(t["id"]) for t in tags_map.get(aid, [])}
             common = current if common is None else (common & current)
         if len(target_ids) == 1:
-            title = "Tags de l'article"
-            subtitle = "Cochez les tags à associer à cet article. Vous pouvez aussi en créer un nouveau."
+            title = tr("Tags de l'article")
+            subtitle = tr("Cochez les tags à associer à cet article. Vous pouvez aussi en créer un nouveau.")
         else:
-            title = f"Tags de {len(target_ids)} articles"
-            subtitle = (
+            title = tr("Tags de {n} articles", n=len(target_ids))
+            subtitle = tr(
                 "Les tags cochés seront appliqués à tous les articles sélectionnés ; "
                 "les tags décochés leur seront retirés."
             )
@@ -458,26 +465,26 @@ class ArticlesPage(QWidget):
         ids = self._selected_ids()
         urls = self._selected_urls()
         menu = QMenu(self)
-        open_action = QAction("Ouvrir dans le navigateur", self)
+        open_action = QAction(tr("Ouvrir dans le navigateur"), self)
         open_action.setEnabled(len(urls) == 1)
         open_action.triggered.connect(self._open_selected)
         menu.addAction(open_action)
-        copy_action = QAction("Copier le lien", self)
+        copy_action = QAction(tr("Copier le lien"), self)
         copy_action.setEnabled(len(urls) == 1)
         copy_action.triggered.connect(lambda: QGuiApplication.clipboard().setText(urls[0]) if urls else None)
         menu.addAction(copy_action)
         menu.addSeparator()
-        tags_action = QAction("Modifier les tags…", self)
+        tags_action = QAction(tr("Modifier les tags…"), self)
         tags_action.triggered.connect(lambda: self._edit_tags(ids))
         menu.addAction(tags_action)
-        assign_action = QAction("Associer à un incident…", self)
+        assign_action = QAction(tr("Associer à un incident…"), self)
         assign_action.triggered.connect(self._assign_selected)
         menu.addAction(assign_action)
-        create_action = QAction("Créer un incident avec la sélection…", self)
+        create_action = QAction(tr("Créer un incident avec la sélection…"), self)
         create_action.triggered.connect(self._create_from_selection)
         menu.addAction(create_action)
         menu.addSeparator()
-        delete_action = QAction("Supprimer l'article…", self)
+        delete_action = QAction(tr("Supprimer l'article…"), self)
         delete_action.triggered.connect(lambda: self._delete_articles(ids))
         menu.addAction(delete_action)
         menu.exec(self.table.viewport().mapToGlobal(pos))
@@ -486,13 +493,16 @@ class ArticlesPage(QWidget):
         if not ids:
             return
         text = (
-            "Supprimer cet article de la veille ?\nIl sera également détaché des incidents auxquels il est lié."
+            tr("Supprimer cet article de la veille ?\nIl sera également détaché des incidents auxquels il est lié.")
             if len(ids) == 1
-            else f"Supprimer ces {len(ids)} articles de la veille ?\nIls seront également détachés des incidents auxquels ils sont liés."
+            else tr(
+                "Supprimer ces {n} articles de la veille ?\nIls seront également détachés des incidents auxquels ils sont liés.",
+                n=len(ids),
+            )
         )
         answer = QMessageBox.question(
             self,
-            "Supprimer des articles",
+            tr("Supprimer des articles"),
             text,
             QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.Cancel,
             QMessageBox.StandardButton.Cancel,

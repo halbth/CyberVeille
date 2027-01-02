@@ -8,9 +8,12 @@ from typing import Any, Mapping, Sequence
 
 from PySide6.QtCore import QThread, Signal
 
+from .. import APP_VERSION
+from ..ciso_assistant import CisoAssistantError, create_entity, test_connection
 from ..collector import CollectorError, collect_source
 from ..database import Database
 from ..enrichment import NVD_API_URL, EnrichmentError, fetch_cve
+from ..i18n import tr
 
 logger = logging.getLogger(__name__)
 
@@ -44,7 +47,7 @@ class CollectWorker(QThread):
             try:
                 items = collect_source(source, self.settings)
                 new_count, known_count = self.db.upsert_articles(source_id, items)
-                message = f"{len(items)} élément(s) analysé(s) · {new_count} nouveau(x)"
+                message = tr("{items} élément(s) analysé(s) · {new} nouveau(x)", items=len(items), new=new_count)
                 self.db.mark_source_run(source_id, "ok", message)
                 result.update(fetched=len(items), new=new_count, known=known_count, ok=True)
                 self.summary["fetched"] += len(items)
@@ -56,7 +59,7 @@ class CollectWorker(QThread):
                 self._record_error(result, error)
             except Exception as exc:  # pragma: no cover - filet de sécurité
                 logger.exception("Erreur inattendue pendant la collecte de %s", name)
-                self._record_error(result, f"Erreur inattendue : {exc}")
+                self._record_error(result, tr("Erreur inattendue : {error}", error=exc))
             self.source_finished.emit(result)
             self.summary["results"].append(result)
 
@@ -114,7 +117,7 @@ class EnrichWorker(QThread):
         except (TypeError, ValueError):
             timeout = 20.0
         timeout = min(max(timeout, 3.0), 120.0)
-        user_agent = str(self.settings.get("user_agent") or "CyberVeille/1.0.2")
+        user_agent = str(self.settings.get("user_agent") or f"CyberVeille/{APP_VERSION}")
         api_key = str(self.settings.get("nvd_api_key") or "").strip()
         base_url = str(self.settings.get("cve_api_url") or NVD_API_URL).strip() or NVD_API_URL
         delay = self._configured_delay()
@@ -135,14 +138,14 @@ class EnrichWorker(QThread):
                     base_url=base_url,
                 )
                 if data is None:
-                    message = "CVE introuvable dans la NVD."
+                    message = tr("CVE introuvable dans la NVD.")
                     self.db.mark_vulnerability_enrichment(cve, "not_found", message)
                     result.update(status="not_found", message=message)
                     self.summary["not_found"] += 1
                     logger.info("Enrichissement CVE %s : introuvable dans la NVD", cve)
                 else:
                     self.db.update_vulnerability_enrichment(cve, data)
-                    message = "Fiche NVD importée."
+                    message = tr("Fiche NVD importée.")
                     result.update(ok=True, status="ok", message=message)
                     self.summary["enriched"] += 1
                     logger.info("Enrichissement CVE %s : OK", cve)
@@ -154,7 +157,7 @@ class EnrichWorker(QThread):
                 logger.warning("Échec d'enrichissement CVE %s : %s", cve, message)
             except Exception as exc:  # pragma: no cover - filet de sécurité
                 logger.exception("Erreur inattendue pendant l'enrichissement de %s", cve)
-                message = f"Erreur inattendue : {exc}"
+                message = tr("Erreur inattendue : {error}", error=exc)
                 self.db.mark_vulnerability_enrichment(cve, "error", message)
                 result.update(status="error", message=message)
                 self.summary["errors"] += 1
@@ -183,4 +186,75 @@ class SourceTestWorker(QThread):
             self.done.emit([], str(exc))
         except Exception as exc:  # pragma: no cover - filet de sécurité
             logger.exception("Erreur pendant le test de source")
-            self.done.emit([], f"Erreur inattendue : {exc}")
+            self.done.emit([], tr("Erreur inattendue : {error}", error=exc))
+
+
+class CisoExportWorker(QThread):
+    """Crée une fiche (incident ou vulnérabilité) dans CISO Assistant via son API."""
+
+    done = Signal(bool, str, str)
+
+    def __init__(
+        self,
+        db: Database,
+        entity_type: str,
+        entity_key: Any,
+        payload: Mapping[str, Any],
+        settings: Mapping[str, Any],
+        parent=None,
+    ):
+        super().__init__(parent)
+        self.db = db
+        self.entity_type = str(entity_type or "").strip().lower()
+        self.entity_key = str(entity_key or "").strip()
+        if self.entity_type == "vulnerability":
+            self.entity_key = self.entity_key.upper()
+        self.payload = dict(payload)
+        self.settings = dict(settings)
+        self.summary: dict[str, Any] = {"ok": False, "remote_id": "", "url": "", "message": ""}
+
+    def run(self) -> None:  # noqa: D401
+        try:
+            result = create_entity(self.settings, self.entity_type, self.payload)
+            remote_id = str(result.get("id") or "")
+            remote_url = str(result.get("url") or "")
+            self.db.save_ciso_export(self.entity_type, self.entity_key, remote_id, remote_url)
+            message = tr("Fiche créée dans CISO Assistant (ID {id}).", id=remote_id)
+            self.summary.update(ok=True, remote_id=remote_id, url=remote_url, message=message)
+            logger.info("CISO Assistant : %s %s créé (%s)", self.entity_type, self.entity_key, remote_id)
+            self.done.emit(True, remote_id, message)
+        except CisoAssistantError as exc:
+            message = str(exc)
+            self.summary.update(ok=False, message=message)
+            logger.warning("Échec CISO Assistant pour %s %s : %s", self.entity_type, self.entity_key, message)
+            self.done.emit(False, "", message)
+        except Exception as exc:  # pragma: no cover - filet de sécurité
+            logger.exception("Erreur inattendue CISO Assistant pour %s", self.entity_key)
+            message = tr("Erreur inattendue : {error}", error=exc)
+            self.summary.update(ok=False, message=message)
+            self.done.emit(False, "", message)
+
+
+class CisoTestWorker(QThread):
+    """Teste la connexion et le jeton d'API CISO Assistant."""
+
+    done = Signal(bool, str)
+
+    def __init__(self, settings: Mapping[str, Any], parent=None):
+        super().__init__(parent)
+        self.settings = dict(settings)
+
+    def run(self) -> None:  # noqa: D401
+        try:
+            info = test_connection(self.settings)
+            count = int(info.get("count", 0))
+            message = tr(
+                "Connexion réussie : CISO Assistant répond ({count} incident(s) visible(s) au minimum).",
+                count=count,
+            )
+            self.done.emit(True, message)
+        except CisoAssistantError as exc:
+            self.done.emit(False, str(exc))
+        except Exception as exc:  # pragma: no cover - filet de sécurité
+            logger.exception("Erreur inattendue pendant le test CISO Assistant")
+            self.done.emit(False, tr("Erreur inattendue : {error}", error=exc))

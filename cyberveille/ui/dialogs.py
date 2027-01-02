@@ -6,10 +6,11 @@ import html
 from typing import Any, Mapping
 
 from PySide6.QtCore import QSize, Qt, QTimer, Signal
-from PySide6.QtGui import QColor, QFont, QIcon, QPainter, QPixmap
+from PySide6.QtGui import QColor, QFont, QIcon, QPainter, QPixmap, QTextCursor
 from PySide6.QtWidgets import (
     QAbstractItemView,
     QApplication,
+    QButtonGroup,
     QCheckBox,
     QComboBox,
     QDialog,
@@ -22,6 +23,7 @@ from PySide6.QtWidgets import (
     QListWidget,
     QListWidgetItem,
     QPushButton,
+    QRadioButton,
     QScrollArea,
     QSpinBox,
     QStackedWidget,
@@ -35,10 +37,12 @@ from PySide6.QtWidgets import (
 from .. import collector
 from ..collector import DEFAULT_SELECTORS, SELECTOR_LABELS, CollectorError, validate_selectors, validate_url
 from ..database import INCIDENT_STATUSES, SEVERITIES, TAG_COLORS, Database
+from ..i18n import source_text, tr, translate_data
 from ..utils import format_datetime, truncate
 from . import theme
 from .widgets import (
     EmptyState,
+    FlowLayout,
     PillCell,
     SearchInput,
     TagChips,
@@ -59,6 +63,14 @@ CATEGORY_SUGGESTIONS = [
 ]
 SOURCE_CATEGORY_SUGGESTIONS = ["CERT", "Actualités", "Vulnérabilités", "Éditeurs", "Menaces", "Réglementation", "Autre"]
 
+NOT_APPLICABLE_REASON_PRESETS = (
+    "Composant absent du parc",
+    "Version vulnérable non déployée",
+    "Fonctionnalité non utilisée",
+    "Service non exposé",
+    "Mesure d'atténuation en place",
+)
+
 SOURCE_TEMPLATES: list[dict[str, Any]] = [
     {"label": "The Hacker News (RSS)", "name": "The Hacker News", "url": "https://feeds.feedburner.com/TheHackersNews",
      "mode": "rss", "category": "Actualités"},
@@ -74,7 +86,7 @@ SOURCE_TEMPLATES: list[dict[str, Any]] = [
 
 
 def _label(text: str, object_name: str = "FieldLabel") -> QLabel:
-    lbl = QLabel(text)
+    lbl = QLabel(tr(text))
     lbl.setObjectName(object_name)
     return lbl
 
@@ -84,18 +96,18 @@ class BaseDialog(QDialog):
         self, parent: QWidget | None, title: str, subtitle: str = "", width: int = 620, scrollable: bool = False
     ):
         super().__init__(parent)
-        self.setWindowTitle(title)
+        self.setWindowTitle(tr(title))
         self.setModal(True)
         self.setMinimumWidth(width)
         self._root = QVBoxLayout(self)
         self._root.setContentsMargins(24, 22, 24, 20)
         self._root.setSpacing(14)
 
-        heading = QLabel(title)
+        heading = QLabel(tr(title))
         heading.setObjectName("DialogTitle")
         self._root.addWidget(heading)
         if subtitle:
-            sub = QLabel(subtitle)
+            sub = QLabel(tr(subtitle))
             sub.setObjectName("DialogSubtitle")
             sub.setWordWrap(True)
             self._root.addWidget(sub)
@@ -160,10 +172,10 @@ class BaseDialog(QDialog):
 
     def add_footer_buttons(self, confirm_text: str, cancel_text: str = "Annuler", confirm_variant: str = "primary") -> QPushButton:
         self.footer.addStretch(1)
-        cancel = secondary_button(cancel_text)
+        cancel = secondary_button(tr(cancel_text))
         cancel.clicked.connect(self.reject)
         self.footer.addWidget(cancel)
-        confirm = primary_button(confirm_text) if confirm_variant == "primary" else secondary_button(confirm_text)
+        confirm = primary_button(tr(confirm_text)) if confirm_variant == "primary" else secondary_button(tr(confirm_text))
         confirm.setDefault(True)
         confirm.clicked.connect(self.accept)
         self.footer.addWidget(confirm)
@@ -187,7 +199,7 @@ def _color_icon(color_hex: str, size: int = 14) -> QIcon:
 def make_color_combo(selected: str | None = None) -> QComboBox:
     combo = QComboBox()
     for color in TAG_COLORS:
-        combo.addItem(_color_icon(color), theme.TAG_COLOR_NAMES.get(color, color), color)
+        combo.addItem(_color_icon(color), tr(theme.TAG_COLOR_NAMES.get(color, color)), color)
     if selected:
         idx = combo.findData(selected.upper())
         if idx >= 0:
@@ -203,28 +215,28 @@ class TagDialog(BaseDialog):
         editing = tag is not None
         super().__init__(
             parent,
-            "Modifier le tag" if editing else "Nouveau tag",
-            "Choisissez un nom court et une couleur pour reconnaître rapidement le tag dans vos listes.",
+            tr("Modifier le tag") if editing else tr("Nouveau tag"),
+            tr("Choisissez un nom court et une couleur pour reconnaître rapidement le tag dans vos listes."),
             width=520,
         )
         self.db = db
         self.tag_id: int | None = int(tag["id"]) if tag is not None else None
-        self.body.addWidget(_label("Nom du tag *"))
+        self.body.addWidget(_label(tr("Nom du tag *")))
         self.name_edit = QLineEdit()
-        self.name_edit.setPlaceholderText("Ex. fortinet, rançongiciel, à traiter…")
+        self.name_edit.setPlaceholderText(tr("Ex. fortinet, rançongiciel, à traiter…"))
         self.name_edit.setMaxLength(40)
         self.body.addWidget(self.name_edit)
 
         color_row = QHBoxLayout()
         color_row.setSpacing(12)
-        color_row.addWidget(_label("Couleur"))
+        color_row.addWidget(_label(tr("Couleur")))
         self.color_combo = make_color_combo(str(tag["color"]) if tag is not None else TAG_COLORS[0])
         color_row.addWidget(self.color_combo, 1)
         self.body.addLayout(color_row)
 
         preview_row = QHBoxLayout()
         preview_row.setSpacing(10)
-        preview_row.addWidget(_label("Aperçu"))
+        preview_row.addWidget(_label(tr("Aperçu")))
         self.preview_pill = QLabel("")
         self.preview_pill.setAlignment(Qt.AlignmentFlag.AlignCenter)
         preview_row.addWidget(self.preview_pill)
@@ -233,7 +245,7 @@ class TagDialog(BaseDialog):
 
         self.name_edit.textChanged.connect(self._update_preview)
         self.color_combo.currentIndexChanged.connect(self._update_preview)
-        self._confirm = self.add_footer_buttons("Enregistrer" if editing else "Créer le tag")
+        self._confirm = self.add_footer_buttons(tr("Enregistrer") if editing else tr("Créer le tag"))
         self.name_edit.returnPressed.connect(self.accept)
 
         if tag is not None:
@@ -248,14 +260,14 @@ class TagDialog(BaseDialog):
         return name
 
     def _update_preview(self, *_args) -> None:
-        name = self._clean_name() or "nom-du-tag"
+        name = self._clean_name() or tr("nom-du-tag")
         self.preview_pill.setText(theme.tag_name(name))
         self.preview_pill.setStyleSheet(theme.tag_style(str(self.color_combo.currentData())))
 
     def accept(self) -> None:  # noqa: D401
         name = self._clean_name()
         if not name:
-            self.show_error("Le nom du tag est obligatoire.")
+            self.show_error(tr("Le nom du tag est obligatoire."))
             self.name_edit.setFocus()
             return
         color = str(self.color_combo.currentData())
@@ -286,14 +298,14 @@ class TagPickerDialog(BaseDialog):
         title: str = "Tags",
         subtitle: str = "Cochez les tags à associer. Vous pouvez créer un nouveau tag ci-dessous.",
     ):
-        super().__init__(parent, title, subtitle, width=600)
+        super().__init__(parent, tr(title), tr(subtitle), width=600)
         self.db = db
         self._tags: dict[int, Any] = {}
         self._checked: set[int] = {int(i) for i in (selected_ids or [])}
         self._loading = False
         self._filter = ""
 
-        self.search = SearchInput("Filtrer les tags…")
+        self.search = SearchInput(tr("Filtrer les tags…"))
         self.search.textChanged.connect(self._on_search)
         self.body.addWidget(self.search)
 
@@ -302,9 +314,9 @@ class TagPickerDialog(BaseDialog):
         self.count_label.setObjectName("CardHint")
         top.addWidget(self.count_label)
         top.addStretch(1)
-        select_all = ghost_button("Tout cocher")
+        select_all = ghost_button(tr("Tout cocher"))
         select_all.clicked.connect(lambda: self._set_visible(True))
-        clear_all = ghost_button("Tout décocher")
+        clear_all = ghost_button(tr("Tout décocher"))
         clear_all.clicked.connect(lambda: self._set_visible(False))
         top.addWidget(select_all)
         top.addWidget(clear_all)
@@ -328,19 +340,19 @@ class TagPickerDialog(BaseDialog):
         create_row = QHBoxLayout()
         create_row.setSpacing(8)
         self.new_name_edit = QLineEdit()
-        self.new_name_edit.setPlaceholderText("Créer un tag (ex. à traiter)…")
+        self.new_name_edit.setPlaceholderText(tr("Créer un tag (ex. à traiter)…"))
         self.new_name_edit.setMaxLength(40)
         self.new_name_edit.returnPressed.connect(self._create_tag)
         create_row.addWidget(self.new_name_edit, 1)
         self.new_color_combo = make_color_combo()
-        self.new_color_combo.setToolTip("Couleur du nouveau tag")
+        self.new_color_combo.setToolTip(tr("Couleur du nouveau tag"))
         create_row.addWidget(self.new_color_combo)
-        self.create_btn = secondary_button("Créer", "plus")
+        self.create_btn = secondary_button(tr("Créer"), "plus")
         self.create_btn.clicked.connect(self._create_tag)
         create_row.addWidget(self.create_btn)
         self.body.addLayout(create_row)
 
-        self._confirm = self.add_footer_buttons("Valider")
+        self._confirm = self.add_footer_buttons(tr("Valider"))
         self._load_tags()
 
     # ------------------------------------------------------------- données
@@ -362,10 +374,19 @@ class TagPickerDialog(BaseDialog):
             )
             item.setCheckState(Qt.CheckState.Checked if tid in self._checked else Qt.CheckState.Unchecked)
             item.setToolTip(
-                f"#{row['name']} — {int(row['article_count'])} article(s), {int(row['incident_count'])} incident(s)"
+                tr(
+                    "#{name} — {articles} article(s), {incidents} incident(s)",
+                    name=row["name"],
+                    articles=int(row["article_count"]),
+                    incidents=int(row["incident_count"]),
+                )
             )
             # Utilisation affichée à droite du libellé
-            usage = f"{int(row['article_count'])} art. · {int(row['incident_count'])} inc."
+            usage = tr(
+                "{articles} art. · {incidents} inc.",
+                articles=int(row["article_count"]),
+                incidents=int(row["incident_count"]),
+            )
             item.setData(Qt.ItemDataRole.UserRole + 1, usage)
             self.list.addItem(item)
         self._loading = False
@@ -392,17 +413,18 @@ class TagPickerDialog(BaseDialog):
                 visible += 1
         if not self._tags:
             self.empty_label.setText(
-                "Aucun tag pour le moment.\nCréez-en un ci-dessous pour classer vos articles et incidents."
+                tr("Aucun tag pour le moment.\nCréez-en un ci-dessous pour classer vos articles et incidents.")
             )
             self.stack.setCurrentWidget(self.empty_label)
         elif visible == 0:
-            self.empty_label.setText("Aucun tag ne correspond à ce filtre.")
+            self.empty_label.setText(tr("Aucun tag ne correspond à ce filtre."))
             self.stack.setCurrentWidget(self.empty_label)
         else:
             self.stack.setCurrentWidget(self.list)
         total = len(self._checked)
         self.count_label.setText(
-            f"{len(self._tags)} tag(s) · {total} sélectionné(s)" if self._tags else "Aucun tag"
+            tr("{n} tag(s) · {selected} sélectionné(s)", n=len(self._tags), selected=total)
+            if self._tags else tr("Aucun tag")
         )
 
     def _on_item_changed(self, item: QListWidgetItem) -> None:
@@ -415,7 +437,7 @@ class TagPickerDialog(BaseDialog):
             self._checked.add(int(tid))
         else:
             self._checked.discard(int(tid))
-        self.count_label.setText(f"{len(self._tags)} tag(s) · {len(self._checked)} sélectionné(s)")
+        self.count_label.setText(tr("{n} tag(s) · {selected} sélectionné(s)", n=len(self._tags), selected=len(self._checked)))
 
     def _set_visible(self, checked: bool) -> None:
         self._loading = True
@@ -431,12 +453,12 @@ class TagPickerDialog(BaseDialog):
             else:
                 self._checked.discard(tid)
         self._loading = False
-        self.count_label.setText(f"{len(self._tags)} tag(s) · {len(self._checked)} sélectionné(s)")
+        self.count_label.setText(tr("{n} tag(s) · {selected} sélectionné(s)", n=len(self._tags), selected=len(self._checked)))
 
     def _create_tag(self) -> None:
         name = self.new_name_edit.text().strip()
         if not name:
-            self.show_error("Saisissez un nom pour le nouveau tag.")
+            self.show_error(tr("Saisissez un nom pour le nouveau tag."))
             self.new_name_edit.setFocus()
             return
         try:
@@ -456,6 +478,188 @@ class TagPickerDialog(BaseDialog):
 
 
 # --------------------------------------------------------------------------- incident
+class CisoExportDialog(BaseDialog):
+    """Confirmation de l'envoi d'une fiche locale vers CISO Assistant."""
+
+    def __init__(
+        self,
+        parent: QWidget | None,
+        entity_label: str,
+        name: str,
+        target_url: str,
+        folder: str = "",
+        preview_lines: list[str] | None = None,
+    ):
+        super().__init__(
+            parent,
+            tr("Créer {entity} dans CISO Assistant", entity=tr(entity_label)),
+            tr("Vérifiez les informations envoyées à votre instance CISO Assistant par API."),
+            width=620,
+        )
+        self.body.addWidget(_label(tr("Fiche à créer")))
+        name_label = QLabel(name)
+        name_label.setWordWrap(True)
+        name_label.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
+        name_label.setStyleSheet(f"color: {theme.TEXT}; font-size: 13px; font-weight: 700;")
+        self.body.addWidget(name_label)
+
+        self.body.addWidget(_label(tr("Point d'API cible")))
+        target = QLabel(target_url)
+        target.setWordWrap(True)
+        target.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
+        target.setObjectName("CardHint")
+        self.body.addWidget(target)
+
+        preview = QFrame()
+        preview.setProperty("card", "soft")
+        preview_layout = QVBoxLayout(preview)
+        preview_layout.setContentsMargins(12, 10, 12, 10)
+        preview_layout.setSpacing(5)
+        preview_text = QLabel("\n".join(preview_lines or []) or tr("Aucun aperçu disponible."))
+        preview_text.setWordWrap(True)
+        preview_text.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
+        preview_text.setStyleSheet(f"color: {theme.TEXT_SOFT}; font-size: 12px;")
+        preview_layout.addWidget(preview_text)
+        self.body.addWidget(preview)
+
+        self.body.addWidget(_label(tr("Dossier cible CISO Assistant (UUID, facultatif)")))
+        self.folder_edit = QLineEdit()
+        self.folder_edit.setText(str(folder or "").strip())
+        self.folder_edit.setPlaceholderText(tr("Ex. 123e4567-e89b-12d3-a456-426614174000"))
+        self.folder_edit.setToolTip(
+            tr(
+                "Certaines instances CISO Assistant exigent un dossier cible. "
+                "Laissez vide pour utiliser le dossier par défaut de l'instance."
+            )
+        )
+        self.body.addWidget(self.folder_edit)
+        folder_hint = QLabel(
+            tr(
+                "Le dossier se trouve dans CISO Assistant (dossiers / domaines). "
+                "Vous pouvez aussi le définir par défaut dans Paramètres → CISO Assistant."
+            )
+        )
+        folder_hint.setObjectName("FieldHint")
+        folder_hint.setWordWrap(True)
+        self.body.addWidget(folder_hint)
+
+        self.remember_check = QCheckBox(tr("Mémoriser ce dossier comme valeur par défaut"))
+        self.body.addWidget(self.remember_check)
+
+        self._confirm = self.add_footer_buttons(tr("Créer dans CISO Assistant"))
+
+    def folder(self) -> str:
+        return self.folder_edit.text().strip()
+
+    def remember_folder(self) -> bool:
+        return bool(self.remember_check.isChecked())
+
+    def accept(self) -> None:  # noqa: D401
+        self.show_error("")
+        super().accept()
+
+
+class NotApplicableDialog(BaseDialog):
+    """Marquage d'une vulnérabilité comme non applicable (motif et présence du composant)."""
+
+    def __init__(
+        self,
+        parent: QWidget | None,
+        cve: str,
+        reason: str = "",
+        component_present: str = "",
+        editing: bool = False,
+    ):
+        super().__init__(
+            parent,
+            tr("Modifier la non-applicabilité") if editing else tr("Marquer la vulnérabilité comme non applicable"),
+            tr(
+                "Indiquez pourquoi {cve} ne s'applique pas à votre environnement. "
+                "Le motif est facultatif ; précisez si le composant vulnérable est présent dans votre parc.",
+                cve=cve,
+            ),
+            width=620,
+        )
+        self.cve = str(cve or "").strip().upper()
+
+        self.body.addWidget(_label(tr("Le composant vulnérable est-il présent ?")))
+        self.presence_group = QButtonGroup(self)
+        self.presence_group.setExclusive(True)
+        self.presence_buttons: dict[str, QRadioButton] = {}
+        presence_grid = QGridLayout()
+        presence_grid.setHorizontalSpacing(18)
+        presence_grid.setVerticalSpacing(8)
+        options = (
+            ("absent", "Composant absent", "Le composant ou la version vulnérable n'est pas déployé dans votre parc."),
+            ("present", "Composant présent", "Le composant vulnérable est présent, mais la vulnérabilité ne s'applique pas pour une autre raison."),
+            ("unknown", "Présence inconnue", "La présence du composant n'a pas encore été vérifiée."),
+            ("", "Non précisé", "Aucune indication sur la présence du composant."),
+        )
+        for index, (value, label, hint) in enumerate(options):
+            radio = QRadioButton(tr(label))
+            radio.setToolTip(tr(hint))
+            radio.setProperty("presence", value or "unspecified")
+            self.presence_group.addButton(radio)
+            self.presence_buttons[value] = radio
+            presence_grid.addWidget(radio, index // 2, index % 2)
+        selected = str(component_present or "").strip().lower()
+        if selected not in self.presence_buttons:
+            selected = ""
+        self.presence_buttons[selected].setChecked(True)
+        self.body.addLayout(presence_grid)
+
+        self.body.addWidget(_label(tr("Motif (facultatif)")))
+        self.reason_edit = QTextEdit()
+        self.reason_edit.setPlaceholderText(
+            tr(
+                "Ex. composant absent du parc, version non déployée, fonctionnalité non utilisée, "
+                "service non exposé, mesure d'atténuation en place…"
+            )
+        )
+        self.reason_edit.setPlainText(str(reason or ""))
+        self.reason_edit.setMinimumHeight(84)
+        self.body.addWidget(self.reason_edit)
+
+        preset_hint = QLabel(tr("Motifs courants — cliquez pour compléter le motif :"))
+        preset_hint.setObjectName("FieldHint")
+        self.body.addWidget(preset_hint)
+        preset_box = QWidget()
+        preset_flow = FlowLayout(preset_box, margin=0, h_spacing=6, v_spacing=6)
+        self.preset_buttons: list[QPushButton] = []
+        for text in NOT_APPLICABLE_REASON_PRESETS:
+            chip = QPushButton(tr(text))
+            chip.setProperty("variant", "chip")
+            chip.setCursor(Qt.CursorShape.PointingHandCursor)
+            chip.clicked.connect(lambda _checked=False, value=tr(text): self._add_reason(value))
+            preset_flow.addWidget(chip)
+            self.preset_buttons.append(chip)
+        self.body.addWidget(preset_box)
+
+        self._confirm = self.add_footer_buttons(
+            tr("Enregistrer") if editing else tr("Marquer non applicable")
+        )
+
+    def _add_reason(self, text: str) -> None:
+        current = self.reason_edit.toPlainText().strip()
+        if not current:
+            self.reason_edit.setPlainText(text)
+            return
+        if text.casefold() in current.casefold():
+            return
+        separator = " ; " if current[-1] not in ".!?;," else " "
+        self.reason_edit.setPlainText(f"{current}{separator}{text}")
+        self.reason_edit.moveCursor(QTextCursor.MoveOperation.End)
+
+    def reason(self) -> str:
+        return self.reason_edit.toPlainText().strip()
+
+    def component_present(self) -> str:
+        for value, radio in self.presence_buttons.items():
+            if radio.isChecked():
+                return value
+        return ""
+
+
 class IncidentDialog(BaseDialog):
     def __init__(
         self,
@@ -463,13 +667,15 @@ class IncidentDialog(BaseDialog):
         incident: Mapping[str, Any] | None = None,
         preselected_count: int = 0,
         db: Database | None = None,
+        initial_title: str = "",
+        initial_summary: str = "",
     ):
         editing = incident is not None
-        title = "Modifier l'incident" if editing else "Nouvel incident"
+        title = tr("Modifier l'incident") if editing else tr("Nouvel incident")
         subtitle = (
-            "Ajustez les informations de l'événement cyber et son niveau de criticité."
+            tr("Ajustez les informations de l'événement cyber et son niveau de criticité.")
             if editing
-            else "Créez un événement ou un incident cyber, puis reliez-lui plusieurs sources."
+            else tr("Créez un événement ou un incident cyber, puis reliez-lui plusieurs sources.")
         )
         super().__init__(parent, title, subtitle, width=640)
         self.db = db
@@ -478,24 +684,27 @@ class IncidentDialog(BaseDialog):
             self._selected_tag_ids = [int(t["id"]) for t in db.get_incident_tags(int(incident["id"]))]
 
         self.title_edit = QLineEdit()
-        self.title_edit.setPlaceholderText("Ex. Exploitation active de CVE-2026-21894 dans Fortinet FortiOS")
-        self.body.addWidget(_label("Titre de l'incident *"))
+        self.title_edit.setPlaceholderText(tr("Ex. Exploitation active de CVE-2026-21894 dans Fortinet FortiOS"))
+        self.body.addWidget(_label(tr("Titre de l'incident *")))
         self.body.addWidget(self.title_edit)
 
         grid = QGridLayout()
         grid.setHorizontalSpacing(12)
         grid.setVerticalSpacing(6)
         self.severity_combo = QComboBox()
-        self.severity_combo.addItems(list(SEVERITIES))
+        for value in SEVERITIES:
+            self.severity_combo.addItem(translate_data(value), value)
         self.status_combo = QComboBox()
-        self.status_combo.addItems(list(INCIDENT_STATUSES))
+        for value in INCIDENT_STATUSES:
+            self.status_combo.addItem(translate_data(value), value)
         self.category_combo = QComboBox()
         self.category_combo.setEditable(True)
-        self.category_combo.addItems(CATEGORY_SUGGESTIONS)
-        self.category_combo.lineEdit().setPlaceholderText("Ex. Vulnérabilité")
-        grid.addWidget(_label("Gravité"), 0, 0)
-        grid.addWidget(_label("Statut"), 0, 1)
-        grid.addWidget(_label("Catégorie"), 0, 2)
+        for value in CATEGORY_SUGGESTIONS:
+            self.category_combo.addItem(translate_data(value), value)
+        self.category_combo.lineEdit().setPlaceholderText(tr("Ex. Vulnérabilité"))
+        grid.addWidget(_label(tr("Gravité")), 0, 0)
+        grid.addWidget(_label(tr("Statut")), 0, 1)
+        grid.addWidget(_label(tr("Catégorie")), 0, 2)
         grid.addWidget(self.severity_combo, 1, 0)
         grid.addWidget(self.status_combo, 1, 1)
         grid.addWidget(self.category_combo, 1, 2)
@@ -504,24 +713,24 @@ class IncidentDialog(BaseDialog):
         grid.setColumnStretch(2, 1)
         self.body.addLayout(grid)
 
-        self.body.addWidget(_label("Description / synthèse"))
+        self.body.addWidget(_label(tr("Description / synthèse")))
         self.summary_edit = QTextEdit()
         self.summary_edit.setPlaceholderText(
-            "Contexte, acteurs concernés, systèmes affectés, actions recommandées…"
+            tr("Contexte, acteurs concernés, systèmes affectés, actions recommandées…")
         )
         self.summary_edit.setMinimumHeight(112)
         self.body.addWidget(self.summary_edit)
 
         tag_header = QHBoxLayout()
         tag_header.setSpacing(8)
-        tag_header.addWidget(_label("Tags"))
+        tag_header.addWidget(_label(tr("Tags")))
         tag_header.addStretch(1)
-        self.tag_button = secondary_button("Choisir des tags", "tag")
+        self.tag_button = secondary_button(tr("Choisir des tags"), "tag")
         self.tag_button.setStyleSheet("padding: 5px 11px; font-size: 12px;")
         self.tag_button.clicked.connect(self._choose_tags)
         tag_header.addWidget(self.tag_button)
         self.body.addLayout(tag_header)
-        self.tag_chips = TagChips((), "Aucun tag — cliquez sur « Choisir des tags » pour en ajouter.")
+        self.tag_chips = TagChips((), tr("Aucun tag — cliquez sur « Choisir des tags » pour en ajouter."))
         self.body.addWidget(self.tag_chips)
         self._refresh_tag_chips()
 
@@ -531,7 +740,10 @@ class IncidentDialog(BaseDialog):
             banner_layout = QHBoxLayout(banner)
             banner_layout.setContentsMargins(12, 9, 12, 9)
             banner_label = QLabel(
-                f"{preselected_count} article(s) sélectionné(s) seront automatiquement liés à cet incident."
+                tr(
+                    "{n} article(s) sélectionné(s) seront automatiquement liés à cet incident.",
+                    n=preselected_count,
+                )
             )
             banner_label.setStyleSheet(f"color: {theme.ACCENT_HOVER}; font-size: 12px; font-weight: 600;")
             banner_label.setWordWrap(True)
@@ -544,29 +756,35 @@ class IncidentDialog(BaseDialog):
             self.summary_edit.setPlainText(str(incident["summary"]))
             self._set_combo(self.severity_combo, str(incident["severity"]))
             self._set_combo(self.status_combo, str(incident["status"]))
-            self.category_combo.setCurrentText(str(incident["category"] or ""))
+            self.category_combo.setCurrentText(translate_data(str(incident["category"] or "")))
         else:
             self._set_combo(self.severity_combo, "Moyenne")
             self._set_combo(self.status_combo, "Nouveau")
             self.category_combo.setCurrentText("")
+            if initial_title:
+                self.title_edit.setText(str(initial_title))
+            if initial_summary:
+                self.summary_edit.setPlainText(str(initial_summary))
 
-        self._confirm = self.add_footer_buttons("Enregistrer" if editing else "Créer l'incident")
+        self._confirm = self.add_footer_buttons(tr("Enregistrer") if editing else tr("Créer l'incident"))
         self.title_edit.returnPressed.connect(self.accept)
 
     @staticmethod
     def _set_combo(combo: QComboBox, value: str) -> None:
-        idx = combo.findText(value)
+        idx = combo.findData(value)
+        if idx < 0:
+            idx = combo.findText(value)
         if idx >= 0:
             combo.setCurrentIndex(idx)
 
     def _refresh_tag_chips(self) -> None:
         if self.db is None:
-            self.tag_chips.set_tags((), "Enregistrement des tags indisponible.")
+            self.tag_chips.set_tags((), tr("Enregistrement des tags indisponible."))
             self.tag_button.setEnabled(False)
             return
         tags = self.db.get_tags(self._selected_tag_ids)
-        self.tag_chips.set_tags(tags, "Aucun tag — cliquez sur « Choisir des tags » pour en ajouter.")
-        self.tag_button.setText(f"Modifier les tags ({len(tags)})" if tags else "Choisir des tags")
+        self.tag_chips.set_tags(tags, tr("Aucun tag — cliquez sur « Choisir des tags » pour en ajouter."))
+        self.tag_button.setText(tr("Modifier les tags ({n})", n=len(tags)) if tags else tr("Choisir des tags"))
 
     def _choose_tags(self) -> None:
         if self.db is None:
@@ -575,8 +793,8 @@ class IncidentDialog(BaseDialog):
             self,
             self.db,
             selected_ids=self._selected_tag_ids,
-            title="Tags de l'incident",
-            subtitle="Cochez les tags à associer à cet incident. Vous pouvez aussi en créer un nouveau.",
+            title=tr("Tags de l'incident"),
+            subtitle=tr("Cochez les tags à associer à cet incident. Vous pouvez aussi en créer un nouveau."),
         )
         if dialog.exec() != QDialog.DialogCode.Accepted:
             return
@@ -585,7 +803,7 @@ class IncidentDialog(BaseDialog):
 
     def accept(self) -> None:  # noqa: D401
         if not self.title_edit.text().strip():
-            self.show_error("Le titre de l'incident est obligatoire.")
+            self.show_error(tr("Le titre de l'incident est obligatoire."))
             self.title_edit.setFocus()
             return
         self.show_error("")
@@ -595,9 +813,9 @@ class IncidentDialog(BaseDialog):
         return {
             "title": self.title_edit.text().strip(),
             "summary": self.summary_edit.toPlainText().strip(),
-            "severity": self.severity_combo.currentText(),
-            "status": self.status_combo.currentText(),
-            "category": self.category_combo.currentText().strip(),
+            "severity": str(self.severity_combo.currentData() or self.severity_combo.currentText()),
+            "status": str(self.status_combo.currentData() or self.status_combo.currentText()),
+            "category": source_text(self.category_combo.currentText().strip()),
             "tag_ids": list(self._selected_tag_ids),
         }
 
@@ -613,8 +831,8 @@ class SourceDialog(BaseDialog):
         editing = source is not None
         super().__init__(
             parent,
-            "Modifier la source" if editing else "Ajouter une source de veille",
-            "Configurez un flux RSS/Atom ou une page web dont le code HTML sera analysé.",
+            tr("Modifier la source") if editing else tr("Ajouter une source de veille"),
+            tr("Configurez un flux RSS/Atom ou une page web dont le code HTML sera analysé."),
             width=700,
             scrollable=True,
         )
@@ -633,11 +851,11 @@ class SourceDialog(BaseDialog):
         if not editing:
             template_row = QHBoxLayout()
             template_row.setSpacing(8)
-            template_row.addWidget(_label("Partir d'un modèle"))
+            template_row.addWidget(_label(tr("Partir d'un modèle")))
             self.template_combo = QComboBox()
-            self.template_combo.addItem("Configuration vierge", -1)
+            self.template_combo.addItem(tr("Configuration vierge"), -1)
             for idx, tpl in enumerate(SOURCE_TEMPLATES):
-                self.template_combo.addItem(tpl["label"], idx)
+                self.template_combo.addItem(tr(tpl["label"]), idx)
             self.template_combo.currentIndexChanged.connect(self._apply_template)
             template_row.addWidget(self.template_combo, 1)
             self.body.addLayout(template_row)
@@ -645,28 +863,29 @@ class SourceDialog(BaseDialog):
             self.template_combo = None
 
         self.name_edit = QLineEdit()
-        self.name_edit.setPlaceholderText("Ex. CERT-FR — alertes")
-        self.body.addWidget(_label("Nom de la source *"))
+        self.name_edit.setPlaceholderText(tr("Ex. CERT-FR — alertes"))
+        self.body.addWidget(_label(tr("Nom de la source *")))
         self.body.addWidget(self.name_edit)
 
         self.url_edit = QLineEdit()
-        self.url_edit.setPlaceholderText("https://exemple.fr/feed.xml ou https://exemple.fr/actualites")
-        self.body.addWidget(_label("URL du flux ou de la page *"))
+        self.url_edit.setPlaceholderText(tr("https://exemple.fr/feed.xml ou https://exemple.fr/actualites"))
+        self.body.addWidget(_label(tr("URL du flux ou de la page *")))
         self.body.addWidget(self.url_edit)
 
         grid = QGridLayout()
         grid.setHorizontalSpacing(12)
         grid.setVerticalSpacing(6)
         self.mode_combo = QComboBox()
-        self.mode_combo.addItem("Flux RSS / Atom", "rss")
-        self.mode_combo.addItem("Page web (analyse HTML)", "html")
+        self.mode_combo.addItem(tr("Flux RSS / Atom"), "rss")
+        self.mode_combo.addItem(tr("Page web (analyse HTML)"), "html")
         self.category_combo = QComboBox()
         self.category_combo.setEditable(True)
         self.category_combo.addItem("")
-        self.category_combo.addItems(SOURCE_CATEGORY_SUGGESTIONS)
-        self.category_combo.lineEdit().setPlaceholderText("Ex. CERT, Actualités…")
-        grid.addWidget(_label("Type de source"), 0, 0)
-        grid.addWidget(_label("Catégorie (optionnel)"), 0, 1)
+        for value in SOURCE_CATEGORY_SUGGESTIONS:
+            self.category_combo.addItem(translate_data(value), value)
+        self.category_combo.lineEdit().setPlaceholderText(tr("Ex. CERT, Actualités…"))
+        grid.addWidget(_label(tr("Type de source")), 0, 0)
+        grid.addWidget(_label(tr("Catégorie (optionnel)")), 0, 1)
         grid.addWidget(self.mode_combo, 1, 0)
         grid.addWidget(self.category_combo, 1, 1)
         grid.setColumnStretch(0, 1)
@@ -675,24 +894,26 @@ class SourceDialog(BaseDialog):
 
         row = QHBoxLayout()
         row.setSpacing(14)
-        row.addWidget(_label("Intervalle de collecte"))
+        row.addWidget(_label(tr("Intervalle de collecte")))
         self.interval_spin = QSpinBox()
         self.interval_spin.setRange(5, 1440)
         self.interval_spin.setSingleStep(5)
-        self.interval_spin.setSuffix(" min")
+        self.interval_spin.setSuffix(tr(" min"))
         self.interval_spin.setValue(max(5, min(1440, default_interval)))
         self.interval_spin.setFixedWidth(110)
         row.addWidget(self.interval_spin)
         row.addSpacing(8)
-        self.enabled_check = QCheckBox("Source active")
+        self.enabled_check = QCheckBox(tr("Source active"))
         self.enabled_check.setChecked(True)
         row.addWidget(self.enabled_check)
         row.addStretch(1)
         self.body.addLayout(row)
 
         self.rss_hint = QLabel(
-            "Les flux RSS 2.0, Atom et RDF sont pris en charge automatiquement. "
-            "Collez l'URL du flux (souvent terminée par /feed ou .xml)."
+            tr(
+                "Les flux RSS 2.0, Atom et RDF sont pris en charge automatiquement. "
+                "Collez l'URL du flux (souvent terminée par /feed ou .xml)."
+            )
         )
         self.rss_hint.setObjectName("CardHint")
         self.rss_hint.setWordWrap(True)
@@ -703,12 +924,14 @@ class SourceDialog(BaseDialog):
         html_layout = QVBoxLayout(self.html_frame)
         html_layout.setContentsMargins(14, 12, 14, 12)
         html_layout.setSpacing(8)
-        html_title = QLabel("Extraction HTML — sélecteurs CSS")
+        html_title = QLabel(tr("Extraction HTML — sélecteurs CSS"))
         html_title.setStyleSheet(f"color: {theme.TEXT}; font-size: 13px; font-weight: 700;")
         html_layout.addWidget(html_title)
         html_hint = QLabel(
-            "Le sélecteur « articles » cible chaque bloc d'article. Les autres sont cherchés à l'intérieur. "
-            "Le sélecteur de lien peut viser un <a> ou un conteneur qui en contient un."
+            tr(
+                "Le sélecteur « articles » cible chaque bloc d'article. Les autres sont cherchés à l'intérieur. "
+                "Le sélecteur de lien peut viser un <a> ou un conteneur qui en contient un."
+            )
         )
         html_hint.setObjectName("FieldHint")
         html_hint.setWordWrap(True)
@@ -725,19 +948,19 @@ class SourceDialog(BaseDialog):
         }
         self.selector_edits: dict[str, QLineEdit] = {}
         for row_idx, key in enumerate(("item", "title", "link", "summary", "date")):
-            form.addWidget(_label(SELECTOR_LABELS[key].capitalize()), row_idx, 0)
+            form.addWidget(_label(tr(SELECTOR_LABELS[key]).capitalize()), row_idx, 0)
             edit = QLineEdit()
-            edit.setPlaceholderText(placeholders[key])
+            edit.setPlaceholderText(tr(placeholders[key]))
             form.addWidget(edit, row_idx, 1)
             self.selector_edits[key] = edit
         form.setColumnStretch(1, 1)
-        self.selector_edits["item"].setToolTip("Obligatoire. Exemple : article ou .post")
+        self.selector_edits["item"].setToolTip(tr("Obligatoire. Exemple : article ou .post"))
         html_layout.addLayout(form)
         self.body.addWidget(self.html_frame)
 
         test_row = QHBoxLayout()
         test_row.setSpacing(10)
-        self.test_button = secondary_button("Tester la source", "play")
+        self.test_button = secondary_button(tr("Tester la source"), "play")
         self.test_button.clicked.connect(self._start_test)
         test_row.addWidget(self.test_button)
         self.test_status = QLabel("")
@@ -757,14 +980,14 @@ class SourceDialog(BaseDialog):
         self.body.addWidget(self.test_preview)
 
         self.mode_combo.currentIndexChanged.connect(self._update_mode)
-        self._confirm = self.add_footer_buttons("Enregistrer" if editing else "Ajouter la source")
+        self._confirm = self.add_footer_buttons(tr("Enregistrer") if editing else tr("Ajouter la source"))
 
         if source is not None:
             self.name_edit.setText(str(source["name"]))
             self.url_edit.setText(str(source["url"]))
             idx = self.mode_combo.findData(str(source["mode"]))
             self.mode_combo.setCurrentIndex(max(0, idx))
-            self.category_combo.setCurrentText(str(source["category"] or ""))
+            self.category_combo.setCurrentText(translate_data(str(source["category"] or "")))
             self.interval_spin.setValue(max(5, min(1440, int(source["poll_interval"]))))
             self.enabled_check.setChecked(bool(source["enabled"]))
             selectors = collector.selectors_for_source(source)
@@ -783,7 +1006,7 @@ class SourceDialog(BaseDialog):
         self.name_edit.setText(tpl["name"])
         self.url_edit.setText(tpl["url"])
         self.mode_combo.setCurrentIndex(max(0, self.mode_combo.findData(tpl["mode"])))
-        self.category_combo.setCurrentText(tpl.get("category", ""))
+        self.category_combo.setCurrentText(translate_data(tpl.get("category", "")))
         self.test_status.setText("")
         self.test_preview.hide()
 
@@ -804,7 +1027,7 @@ class SourceDialog(BaseDialog):
             "name": self.name_edit.text().strip(),
             "url": self.url_edit.text().strip(),
             "mode": mode,
-            "category": self.category_combo.currentText().strip(),
+            "category": source_text(self.category_combo.currentText().strip()),
             "poll_interval": int(self.interval_spin.value()),
             "enabled": self.enabled_check.isChecked(),
             "selectors": selectors,
@@ -813,7 +1036,7 @@ class SourceDialog(BaseDialog):
     def _validate(self) -> dict[str, Any]:
         data = self._current_data()
         if not data["name"]:
-            raise CollectorError("Le nom de la source est obligatoire.")
+            raise CollectorError(tr("Le nom de la source est obligatoire."))
         data["url"] = validate_url(data["url"])
         if data["mode"] == "html":
             data["selectors"] = validate_selectors(data["selectors"])
@@ -829,7 +1052,7 @@ class SourceDialog(BaseDialog):
             return
         self.show_error("")
         self.test_status.setStyleSheet(f"color: {theme.MUTED}; font-size: 12px;")
-        self.test_status.setText("Test en cours…")
+        self.test_status.setText(tr("Test en cours…"))
         self.test_preview.hide()
         self.fit_to_content()
         self.test_button.setEnabled(False)
@@ -847,13 +1070,13 @@ class SourceDialog(BaseDialog):
             self.test_preview.hide()
             return
         self.test_status.setStyleSheet(f"color: {theme.SUCCESS}; font-size: 12px; font-weight: 600;")
-        self.test_status.setText(f"Source valide : {len(items)} article(s) détecté(s).")
+        self.test_status.setText(tr("Source valide : {n} article(s) détecté(s).", n=len(items)))
         lines = []
         for item in items[:3]:
-            date = format_datetime(item.published_at, "%d/%m/%Y") if item.published_at else "date inconnue"
+            date = format_datetime(item.published_at, "%d/%m/%Y") if item.published_at else tr("date inconnue")
             lines.append(f"• {truncate(item.title, 86)}  ({date})")
         if len(items) > 3:
-            lines.append(f"… et {len(items) - 3} autre(s)")
+            lines.append(tr("… et {n} autre(s)", n=len(items) - 3))
         self.test_preview.setText("\n".join(lines))
         self.test_preview.setVisible(bool(lines))
         self.fit_to_content()
@@ -872,7 +1095,7 @@ class SourceDialog(BaseDialog):
         self.show_error("")
         if self._worker is not None and self._worker.isRunning():
             self.test_button.setEnabled(True)
-            self.test_status.setText("Test interrompu (dialogue fermé).")
+            self.test_status.setText(tr("Test interrompu (dialogue fermé)."))
             worker = self._worker
             self._worker = None
             try:
@@ -913,8 +1136,8 @@ class ArticlePickerDialog(BaseDialog):
     def __init__(self, parent: QWidget | None, db: Database, incident_id: int):
         super().__init__(
             parent,
-            "Ajouter des articles",
-            "Sélectionnez un ou plusieurs articles à relier à cet incident. Ils peuvent provenir de sources différentes.",
+            tr("Ajouter des articles"),
+            tr("Sélectionnez un ou plusieurs articles à relier à cet incident. Ils peuvent provenir de sources différentes."),
             width=900,
         )
         self.db = db
@@ -929,12 +1152,12 @@ class ArticlePickerDialog(BaseDialog):
 
         filters = QHBoxLayout()
         filters.setSpacing(8)
-        self.search = SearchInput("Rechercher un article, une source…")
+        self.search = SearchInput(tr("Rechercher un article, une source…"))
         self.search.textChanged.connect(lambda _: self._debounce.start())
         filters.addWidget(self.search, 1)
         self.source_combo = QComboBox()
         self.source_combo.setMinimumWidth(190)
-        self.source_combo.addItem("Toutes les sources", None)
+        self.source_combo.addItem(tr("Toutes les sources"), None)
         for row in db.list_sources():
             self.source_combo.addItem(str(row["name"]), int(row["id"]))
         self.source_combo.currentIndexChanged.connect(lambda _: self.reload())
@@ -946,9 +1169,9 @@ class ArticlePickerDialog(BaseDialog):
         self.count_label.setObjectName("CardHint")
         top.addWidget(self.count_label)
         top.addStretch(1)
-        select_all = ghost_button("Tout cocher")
+        select_all = ghost_button(tr("Tout cocher"))
         select_all.clicked.connect(lambda: self._set_all(True))
-        clear_all = ghost_button("Tout décocher")
+        clear_all = ghost_button(tr("Tout décocher"))
         clear_all.clicked.connect(lambda: self._set_all(False))
         top.addWidget(select_all)
         top.addWidget(clear_all)
@@ -956,7 +1179,7 @@ class ArticlePickerDialog(BaseDialog):
 
         self.stack = QStackedWidget()
         self.table = QTableWidget(0, 3)
-        self.table.setHorizontalHeaderLabels(["Article", "Source", "Date"])
+        self.table.setHorizontalHeaderLabels([tr("Article"), tr("Source"), tr("Date")])
         self.table.verticalHeader().setVisible(False)
         self.table.verticalHeader().setDefaultSectionSize(42)
         self.table.horizontalHeader().setFixedHeight(38)
@@ -978,13 +1201,13 @@ class ArticlePickerDialog(BaseDialog):
         self.stack.addWidget(self.table)
         self.empty = EmptyState(
             "newspaper",
-            "Aucun article à ajouter",
-            "Tous les articles disponibles sont déjà liés à cet incident, ou aucun ne correspond au filtre.",
+            tr("Aucun article à ajouter"),
+            tr("Tous les articles disponibles sont déjà liés à cet incident, ou aucun ne correspond au filtre."),
         )
         self.stack.addWidget(self.empty)
         self.body.addWidget(self.stack, 1)
 
-        self._confirm = self.add_footer_buttons("Ajouter")
+        self._confirm = self.add_footer_buttons(tr("Ajouter"))
         self._confirm.setEnabled(False)
         self.reload()
 
@@ -1014,10 +1237,10 @@ class ArticlePickerDialog(BaseDialog):
         self._loading = False
         self.stack.setCurrentWidget(self.table if rows else self.empty)
         if rows:
-            limit_note = " · 400 premiers résultats" if len(rows) >= 400 else ""
-            self.count_label.setText(f"{len(rows)} article(s) disponible(s){limit_note}")
+            limit_note = tr(" · 400 premiers résultats") if len(rows) >= 400 else ""
+            self.count_label.setText(tr("{n} article(s) disponible(s)", n=len(rows)) + limit_note)
         else:
-            self.count_label.setText("Aucun article disponible")
+            self.count_label.setText(tr("Aucun article disponible"))
         self._update_confirm()
 
     def _on_item_changed(self, item: QTableWidgetItem) -> None:
@@ -1057,7 +1280,7 @@ class ArticlePickerDialog(BaseDialog):
     def _update_confirm(self) -> None:
         count = len(self._checked)
         self._confirm.setEnabled(count > 0)
-        self._confirm.setText(f"Ajouter {count} article(s)" if count else "Ajouter")
+        self._confirm.setText(tr("Ajouter {n} article(s)", n=count) if count else tr("Ajouter"))
 
     def selected_ids(self) -> list[int]:
         return sorted(self._checked)
@@ -1068,8 +1291,8 @@ class LinkToIncidentDialog(BaseDialog):
     def __init__(self, parent: QWidget | None, db: Database, article_count: int):
         super().__init__(
             parent,
-            "Associer à un incident",
-            f"Choisissez l'incident auquel relier {article_count} article(s) sélectionné(s).",
+            tr("Associer à un incident"),
+            tr("Choisissez l'incident auquel relier {n} article(s) sélectionné(s).", n=article_count),
             width=800,
         )
         self.db = db
@@ -1080,13 +1303,13 @@ class LinkToIncidentDialog(BaseDialog):
         self._debounce.setInterval(250)
         self._debounce.timeout.connect(self.reload)
 
-        self.search = SearchInput("Rechercher un incident…")
+        self.search = SearchInput(tr("Rechercher un incident…"))
         self.search.textChanged.connect(lambda _: self._debounce.start())
         self.body.addWidget(self.search)
 
         self.stack = QStackedWidget()
         self.table = QTableWidget(0, 4)
-        self.table.setHorizontalHeaderLabels(["Incident", "Gravité", "Statut", "Sources"])
+        self.table.setHorizontalHeaderLabels([tr("Incident"), tr("Gravité"), tr("Statut"), tr("Sources")])
         self.table.verticalHeader().setVisible(False)
         self.table.verticalHeader().setDefaultSectionSize(46)
         self.table.horizontalHeader().setFixedHeight(38)
@@ -1107,13 +1330,13 @@ class LinkToIncidentDialog(BaseDialog):
         self.stack.addWidget(self.table)
         self.empty = EmptyState(
             "shield",
-            "Aucun incident",
-            "Créez d'abord un incident depuis la page Incidents, puis associez-lui vos articles.",
+            tr("Aucun incident"),
+            tr("Créez d'abord un incident depuis la page Incidents, puis associez-lui vos articles."),
         )
         self.stack.addWidget(self.empty)
         self.body.addWidget(self.stack, 1)
 
-        self._confirm = self.add_footer_buttons("Associer")
+        self._confirm = self.add_footer_buttons(tr("Associer"))
         self._confirm.setEnabled(False)
         self.reload()
 
@@ -1129,10 +1352,10 @@ class LinkToIncidentDialog(BaseDialog):
             title_item.setData(Qt.ItemDataRole.UserRole, iid)
             title_item.setToolTip(str(row["summary"]))
             self.table.setItem(row_idx, 0, title_item)
-            self.table.setCellWidget(row_idx, 1, PillCell(str(row["severity"]), theme.severity_style(str(row["severity"]))))
-            self.table.setCellWidget(row_idx, 2, PillCell(str(row["status"]), theme.status_style(str(row["status"]))))
+            self.table.setCellWidget(row_idx, 1, PillCell(translate_data(str(row["severity"])), theme.severity_style(str(row["severity"]))))
+            self.table.setCellWidget(row_idx, 2, PillCell(translate_data(str(row["status"])), theme.status_style(str(row["status"]))))
             src = int(row["source_count"] or 0)
-            src_label = f"{src} source" + ("s" if src > 1 else "")
+            src_label = tr("{n} source(s)", n=src)
             self.table.setCellWidget(row_idx, 3, PillCell(src_label, theme.pill_style("Neutre" if src == 0 else "Accent")))
         self.table.blockSignals(False)
         self.stack.setCurrentWidget(self.table if rows else self.empty)

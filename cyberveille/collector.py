@@ -17,6 +17,7 @@ import requests
 from bs4 import BeautifulSoup
 from dateutil import parser as date_parser
 
+from .i18n import tr
 from .utils import to_iso_utc, utc_now_iso
 
 logger = logging.getLogger(__name__)
@@ -80,7 +81,7 @@ def validate_url(url: str) -> str:
     url = (url or "").strip()
     parts = urlsplit(url)
     if parts.scheme not in ("http", "https") or not parts.netloc:
-        raise CollectorError("L'URL doit commencer par http:// ou https:// et contenir un nom de domaine.")
+        raise CollectorError(tr("L'URL doit commencer par http:// ou https:// et contenir un nom de domaine."))
     return url
 
 
@@ -150,7 +151,7 @@ def parse_human_date(raw: Any) -> str | None:
 
 
 def missing_selectors_error(selectors: Mapping[str, str] | None = None) -> str:
-    return (
+    return tr(
         "Sélecteur d'articles introuvable dans la page. Vérifiez le sélecteur « articles » "
         "(par exemple : article, .post, .news-item)."
     )
@@ -160,7 +161,7 @@ def validate_selectors(selectors: Mapping[str, str]) -> dict[str, str]:
     """Vérifie la syntaxe CSS des sélecteurs et renvoie un dictionnaire nettoyé."""
     cleaned = {key: str(selectors.get(key) or "").strip() for key in SELECTOR_LABELS}
     if not cleaned["item"]:
-        raise CollectorError("Le sélecteur d'articles est obligatoire pour une source HTML.")
+        raise CollectorError(tr("Le sélecteur d'articles est obligatoire pour une source HTML."))
     soup = BeautifulSoup("", "html.parser")
     for key, value in cleaned.items():
         if not value:
@@ -168,8 +169,10 @@ def validate_selectors(selectors: Mapping[str, str]) -> dict[str, str]:
         try:
             soup.select(value)
         except Exception as exc:
-            label = SELECTOR_LABELS.get(key, key)
-            raise CollectorError(f"Sélecteur CSS invalide pour « {label} » : {value} ({exc})") from exc
+            label = tr(SELECTOR_LABELS.get(key, key))
+            raise CollectorError(
+                tr("Sélecteur CSS invalide pour « {label} » : {value} ({error})", label=label, value=value, error=exc)
+            ) from exc
     return cleaned
 
 
@@ -182,7 +185,9 @@ def parse_feed(content: bytes, base_url: str, max_items: int = 50) -> list[Colle
         if getattr(parsed, "bozo", False) and getattr(parsed, "bozo_exception", None):
             detail = f" ({parsed.bozo_exception})"
         raise CollectorError(
-            "Aucun article trouvé dans le flux RSS/Atom. Vérifiez l'URL du flux ou utilisez le mode HTML." + detail
+            tr(
+                "Aucun article trouvé dans le flux RSS/Atom. Vérifiez l'URL du flux ou utilisez le mode HTML."
+            ) + detail
         )
     feed_link = ""
     try:
@@ -209,7 +214,7 @@ def parse_feed(content: bytes, base_url: str, max_items: int = 50) -> list[Colle
             link = feed_link
         if not title and not raw_link and not guid:
             continue
-        title = title or "(Sans titre)"
+        title = title or tr("(Sans titre)")
         if urlsplit(link).scheme not in ("http", "https"):
             link = feed_link or base_url
 
@@ -244,7 +249,7 @@ def parse_feed(content: bytes, base_url: str, max_items: int = 50) -> list[Colle
             )
         )
     if not items:
-        raise CollectorError("Le flux RSS/Atom ne contient aucun article exploitable.")
+        raise CollectorError(tr("Le flux RSS/Atom ne contient aucun article exploitable."))
     return items
 
 
@@ -300,7 +305,7 @@ def parse_html(
     try:
         nodes = soup.select(sel["item"])
     except Exception as exc:
-        raise CollectorError(f"Sélecteur d'articles invalide : {sel['item']} ({exc})") from exc
+        raise CollectorError(tr("Sélecteur d'articles invalide : {selector} ({error})", selector=sel['item'], error=exc)) from exc
     if not nodes:
         raise CollectorError(missing_selectors_error(selectors))
 
@@ -319,7 +324,7 @@ def parse_html(
             title = _node_text(anchor)
         if not title:
             title = _node_text(node.select_one("h1, h2, h3, h4, h5"))
-        title = title or "(Sans titre)"
+        title = title or tr("(Sans titre)")
 
         summary = _node_text(node.select_one(sel["summary"])) if sel["summary"] else ""
         summary = clean_text(summary, SUMMARY_MAX_LEN)
@@ -348,8 +353,12 @@ def parse_html(
         )
     if not items:
         raise CollectorError(
-            f"{len(nodes)} élément(s) trouvé(s) avec « {sel['item']} », mais aucun lien exploitable. "
-            "Vérifiez les sélecteurs « lien » et « titre »."
+            tr(
+                "{count} élément(s) trouvé(s) avec « {selector} », mais aucun lien exploitable. "
+                "Vérifiez les sélecteurs « lien » et « titre ».",
+                count=len(nodes),
+                selector=sel["item"],
+            )
         )
     return items
 
@@ -373,12 +382,12 @@ def fetch_url(
             status = response.status_code
             if status >= 400:
                 if status in (401, 403):
-                    raise CollectorError(f"Accès refusé par le site (HTTP {status}).")
+                    raise CollectorError(tr("Accès refusé par le site (HTTP {status}).", status=status))
                 if status == 404:
-                    raise CollectorError("Page ou flux introuvable (HTTP 404).")
+                    raise CollectorError(tr("Page ou flux introuvable (HTTP 404)."))
                 if status == 429:
-                    raise CollectorError("Le site limite les requêtes (HTTP 429). Réessayez plus tard.")
-                raise CollectorError(f"Le site a répondu avec l'erreur HTTP {status}.")
+                    raise CollectorError(tr("Le site limite les requêtes (HTTP 429). Réessayez plus tard."))
+                raise CollectorError(tr("Le site a répondu avec l'erreur HTTP {status}.", status=status))
             content_type = (response.headers.get("Content-Type") or "").strip()
             chunks: list[bytes] = []
             total = 0
@@ -387,23 +396,23 @@ def fetch_url(
                     continue
                 total += len(chunk)
                 if total > max_bytes:
-                    raise CollectorError("La réponse dépasse la taille maximale autorisée (8 Mo).")
+                    raise CollectorError(tr("La réponse dépasse la taille maximale autorisée (8 Mo)."))
                 chunks.append(chunk)
             return b"".join(chunks), response.url or url, content_type
     except CollectorError:
         raise
     except requests.exceptions.Timeout as exc:
-        raise CollectorError(f"Délai d'attente dépassé ({timeout:g} s) : le site ne répond pas.") from exc
+        raise CollectorError(tr("Délai d'attente dépassé ({timeout} s) : le site ne répond pas.", timeout=f"{timeout:g}")) from exc
     except requests.exceptions.SSLError as exc:
-        raise CollectorError("Erreur SSL/TLS : certificat invalide ou connexion non sécurisée.") from exc
+        raise CollectorError(tr("Erreur SSL/TLS : certificat invalide ou connexion non sécurisée.")) from exc
     except requests.exceptions.TooManyRedirects as exc:
-        raise CollectorError("Trop de redirections successives sur cette URL.") from exc
+        raise CollectorError(tr("Trop de redirections successives sur cette URL.")) from exc
     except requests.exceptions.ConnectionError as exc:
-        raise CollectorError("Impossible de joindre le site (nom de domaine introuvable ou connexion refusée).") from exc
+        raise CollectorError(tr("Impossible de joindre le site (nom de domaine introuvable ou connexion refusée).")) from exc
     except requests.exceptions.InvalidURL as exc:
-        raise CollectorError("URL invalide.") from exc
+        raise CollectorError(tr("URL invalide.")) from exc
     except requests.exceptions.RequestException as exc:
-        raise CollectorError(f"Erreur réseau : {exc}") from exc
+        raise CollectorError(tr("Erreur réseau : {error}", error=exc)) from exc
 
 
 def _settings_int(settings: Mapping[str, Any], key: str, default: int) -> int:
@@ -439,16 +448,16 @@ def collect_source(source: Mapping[str, Any], settings: Mapping[str, Any] | None
 
     content, final_url, content_type = fetch_url(url, timeout=timeout, user_agent=user_agent)
     if not content.strip():
-        raise CollectorError("La réponse du site est vide.")
+        raise CollectorError(tr("La réponse du site est vide."))
 
     if mode == "rss":
         return parse_feed(content, final_url, max_items=max_items)
     if mode == "html":
         lower_type = content_type.lower()
         if lower_type.startswith(("image/", "audio/", "video/", "application/pdf", "application/zip", "application/octet-stream")):
-            raise CollectorError(f"La ressource n'est pas une page HTML (type reçu : {content_type}).")
+            raise CollectorError(tr("La ressource n'est pas une page HTML (type reçu : {type}).", type=content_type))
         return parse_html(content, final_url, selectors_for_source(source), max_items=max_items)
-    raise CollectorError(f"Mode de source inconnu : {mode} (attendu : rss ou html).")
+    raise CollectorError(tr("Mode de source inconnu : {mode} (attendu : rss ou html).", mode=mode))
 
 
 def new_item(title: str, url: str, summary: str = "", published_at: str | None = None, guid: str = "") -> CollectedItem:

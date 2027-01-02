@@ -22,6 +22,7 @@ from PySide6.QtWidgets import (
 )
 
 from ..database import Database
+from ..i18n import tr
 from . import theme
 from .dialogs import TagDialog
 from .widgets import (
@@ -51,18 +52,20 @@ class TagsPage(QWidget):
         root.setSpacing(14)
 
         self.header = PageHeader(
-            "Tags & étiquettes",
-            "Classez vos articles et vos incidents avec des tags colorés. "
-            "Un tag supprimé est simplement retiré des éléments qui le portaient.",
+            tr("Tags & étiquettes"),
+            tr(
+                "Classez vos articles et vos incidents avec des tags colorés. "
+                "Un tag supprimé est simplement retiré des éléments qui le portaient."
+            ),
         )
-        self.new_btn = primary_button("Nouveau tag", "plus")
+        self.new_btn = primary_button(tr("Nouveau tag"), "plus")
         self.new_btn.clicked.connect(self.add_tag)
         self.header.add_action(self.new_btn)
         root.addWidget(self.header)
 
         filters = QHBoxLayout()
         filters.setSpacing(8)
-        self.search = SearchInput("Rechercher un tag…")
+        self.search = SearchInput(tr("Rechercher un tag…"))
         self.search.setMinimumWidth(280)
         self.search.textChanged.connect(lambda _: self._debounce.start())
         filters.addWidget(self.search)
@@ -81,7 +84,7 @@ class TagsPage(QWidget):
         card_layout.addWidget(self.stack)
 
         self.table = QTableWidget(0, 4)
-        self.table.setHorizontalHeaderLabels(["Tag", "Articles", "Incidents", "Actions"])
+        self.table.setHorizontalHeaderLabels([tr("Tag"), tr("Articles"), tr("Incidents"), tr("Actions")])
         self.table.verticalHeader().setVisible(False)
         self.table.verticalHeader().setDefaultSectionSize(54)
         self.table.horizontalHeader().setFixedHeight(40)
@@ -101,9 +104,9 @@ class TagsPage(QWidget):
 
         self.empty = EmptyState(
             "tag",
-            "Aucun tag pour le moment",
-            "Créez des tags colorés pour retrouver et filtrer rapidement vos articles et vos incidents.",
-            "Nouveau tag",
+            tr("Aucun tag pour le moment"),
+            tr("Créez des tags colorés pour retrouver et filtrer rapidement vos articles et vos incidents."),
+            tr("Nouveau tag"),
         )
         if self.empty.button is not None:
             self.empty.button.clicked.connect(self.add_tag)
@@ -150,19 +153,19 @@ class TagsPage(QWidget):
         self.table.blockSignals(False)
 
         total = len(rows)
-        self.count_label.setText(f"{total} tag(s)" + (" · filtrés" if self.search.text().strip() else ""))
+        self.count_label.setText(tr("{n} tag(s)", n=total) + (tr(" · filtrés") if self.search.text().strip() else ""))
         if rows:
             self.stack.setCurrentWidget(self.table)
         else:
             if self.search.text().strip() and not self.db.is_empty():
-                self.empty.title_label.setText("Aucun tag ne correspond à cette recherche")
-                self.empty.text_label.setText("Effacez la recherche pour retrouver tous les tags.")
+                self.empty.title_label.setText(tr("Aucun tag ne correspond à cette recherche"))
+                self.empty.text_label.setText(tr("Effacez la recherche pour retrouver tous les tags."))
                 if self.empty.button is not None:
                     self.empty.button.hide()
             else:
-                self.empty.title_label.setText("Aucun tag pour le moment")
+                self.empty.title_label.setText(tr("Aucun tag pour le moment"))
                 self.empty.text_label.setText(
-                    "Créez des tags colorés pour retrouver et filtrer rapidement vos articles et vos incidents."
+                    tr("Créez des tags colorés pour retrouver et filtrer rapidement vos articles et vos incidents.")
                 )
                 if self.empty.button is not None:
                     self.empty.button.show()
@@ -176,11 +179,11 @@ class TagsPage(QWidget):
         layout.setSpacing(10)
         pill = theme.make_pill(theme.tag_name(name), theme.tag_style(color))
         layout.addWidget(pill, 0, Qt.AlignmentFlag.AlignVCenter)
-        color_name = theme.TAG_COLOR_NAMES.get(color.upper(), color.upper())
+        color_name = tr(theme.TAG_COLOR_NAMES.get(color.upper(), color.upper()))
         swatch = QLabel()
         swatch.setFixedSize(10, 10)
         swatch.setStyleSheet(f"background: {color}; border-radius: 5px; border: none;")
-        swatch.setToolTip(f"Couleur : {color_name} ({color})")
+        swatch.setToolTip(tr("Couleur : {name} ({color})", name=color_name, color=color))
         layout.addWidget(swatch, 0, Qt.AlignmentFlag.AlignVCenter)
         label = QLabel(f"{color_name} · {color.upper()}")
         label.setStyleSheet(f"color: {theme.FAINT}; font-size: 11px; background: transparent;")
@@ -195,10 +198,10 @@ class TagsPage(QWidget):
         layout = QHBoxLayout(cell)
         layout.setContentsMargins(6, 0, 6, 0)
         layout.setSpacing(4)
-        edit_btn = icon_button("edit", "Modifier le tag", theme.MUTED)
+        edit_btn = icon_button("edit", tr("Modifier le tag"), theme.MUTED)
         edit_btn.clicked.connect(lambda _=False, t=tag_id: self._edit_tag(t))
         layout.addWidget(edit_btn)
-        delete_btn = icon_button("trash", "Supprimer le tag", theme.DANGER, "dangerGhost")
+        delete_btn = icon_button("trash", tr("Supprimer le tag"), theme.DANGER, "dangerGhost")
         delete_btn.clicked.connect(lambda _=False, t=tag_id: self._delete_tag(t))
         layout.addWidget(delete_btn)
         layout.addStretch(1)
@@ -216,7 +219,7 @@ class TagsPage(QWidget):
             return None
         self._load_tags()
         self.data_changed.emit()
-        self.message.emit(f"Tag « {theme.tag_name(str(dialog.result_data()['name']))} » créé.")
+        self.message.emit(tr("Tag « {tag} » créé.", tag=theme.tag_name(str(dialog.result_data()["name"]))))
         return dialog.tag_id
 
     def _edit_tag(self, tag_id: int) -> None:
@@ -228,7 +231,7 @@ class TagsPage(QWidget):
             return
         self._load_tags()
         self.data_changed.emit()
-        self.message.emit(f"Tag « {theme.tag_name(str(dialog.result_data()['name']))} » mis à jour.")
+        self.message.emit(tr("Tag « {tag} » mis à jour.", tag=theme.tag_name(str(dialog.result_data()["name"]))))
 
     def _delete_tag(self, tag_id: int) -> None:
         tag = self.db.get_tag(tag_id)
@@ -237,16 +240,23 @@ class TagsPage(QWidget):
         articles = int(tag["article_count"] or 0)
         incidents = int(tag["incident_count"] or 0)
         if articles or incidents:
-            detail = (
-                f"Le tag {theme.tag_name(str(tag['name']))} est utilisé par {articles} article(s) "
-                f"et {incidents} incident(s).\nIl sera retiré de ces éléments, qui ne seront pas supprimés."
+            detail = tr(
+                "Le tag {tag} est utilisé par {articles} article(s) "
+                "et {incidents} incident(s).\nIl sera retiré de ces éléments, qui ne seront pas supprimés.",
+                tag=theme.tag_name(str(tag["name"])),
+                articles=articles,
+                incidents=incidents,
             )
         else:
-            detail = f"Le tag {theme.tag_name(str(tag['name']))} n'est utilisé par aucun élément."
+            detail = tr("Le tag {tag} n'est utilisé par aucun élément.", tag=theme.tag_name(str(tag["name"])))
         answer = QMessageBox.question(
             self,
-            "Supprimer le tag",
-            f"Supprimer définitivement le tag {theme.tag_name(str(tag['name']))} ?\n\n{detail}",
+            tr("Supprimer le tag"),
+            tr(
+                "Supprimer définitivement le tag {tag} ?\n\n{detail}",
+                tag=theme.tag_name(str(tag["name"])),
+                detail=detail,
+            ),
             QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.Cancel,
             QMessageBox.StandardButton.Cancel,
         )
@@ -255,7 +265,7 @@ class TagsPage(QWidget):
         self.db.delete_tag(tag_id)
         self._load_tags()
         self.data_changed.emit()
-        self.message.emit(f"Tag « {theme.tag_name(str(tag['name']))} » supprimé.")
+        self.message.emit(tr("Tag « {tag} » supprimé.", tag=theme.tag_name(str(tag["name"]))))
 
     def tag_count(self) -> int:
         return self.table.rowCount()
